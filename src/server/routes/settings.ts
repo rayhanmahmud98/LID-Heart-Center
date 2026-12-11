@@ -1,0 +1,224 @@
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import { z } from 'zod';
+import { computeSha256 } from '../crypto.ts';
+import {
+  buildAuditLog,
+  getClientIp,
+  requireAuth,
+  requirePermission,
+  type AuthenticatedRequest,
+} from '../middleware/auth.ts';
+import { getRepository } from '../store/index.ts';
+import { getDhakaYear, nextSequenceFromCodes } from '../../shared/date.ts';
+import { bdtToPaisa } from '../../shared/money.ts';
+
+const router = Router();
+
+const settingsUpdateSchema = z.object({
+  clinicName: z.string().trim().min(2).max(160),
+  address: z.string().trim().min(5).max(300),
+  phone: z.string().trim().min(6).max(40),
+  email: z.string().trim().email(),
+  operatingHoursStart: z.string().regex(/^\d{2}:\d{2}$/),
+  operatingHoursEnd: z.string().regex(/^\d{2}:\d{2}$/),
+  appointmentDurationMinutes: z.coerce.number().int().min(15).max(180),
+  patientIdPrefix: z.string().trim().min(2).max(15),
+  receiptPrefix: z.string().trim().min(2).max(15),
+  defaultPackageFeeBdt: z.coerce.number().min(0),
+  sessionTimeoutMinutes: z.coerce.number().int().min(15).max(1440),
+  enforceDuplicateTrxIdCheck: z.boolean(),
+  requireFollowUpReminderAlerts: z.boolean(),
+  backupRetentionDays: z.coerce.number().int().min(7).max(3650),
+});
+
+const confirmSchema = z.object({
+  confirmPhrase: z.string().min(1),
+});
+
+router.get('/', requireAuth, async (_req, res) => {
+  try {
+    const repo = getRepository();
+    const storageStatus = await repo.getStorageStatus();
+    const data = await repo.withTransaction(async (tx) => {
+      const [settings, backups] = await Promise.all([tx.getSettings(), tx.listBackups()]);
+      return { settings, backups, storageStatus };
+    });
+    res.json(data);
+  } catch (err) {
+    console.error('Settings get error:', err);
+    res.status(500).json({ error: 'Unable to load clinic settings.' });
+  }
+});
+
+router.put('/', requireAuth, requirePermission('settings.manage', 'Settings'), async (req: AuthenticatedRequest, res) => {
+  const parsed = settingsUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid settings' });
+    return;
+  }
+
+  const repo = getRepository();
+  const actor = req.authUser!;
+
+  try {
+    const updated = await repo.withTransaction(async (tx) => {
+      const current = await tx.getSettings();
+      const next = {
+        ...current,
+        clinicName: parsed.data.clinicName,
+        address: parsed.data.address,
+        phone: parsed.data.phone,
+        email: parsed.data.email,
+        operatingHoursStart: parsed.data.operatingHoursStart,
+        operatingHoursEnd: parsed.data.operatingHoursEnd,
+        appointmentDurationMinutes: parsed.data.appointmentDurationMinutes,
+        patientIdPrefix: parsed.data.patientIdPrefix,
+        receiptPrefix: parsed.data.receiptPrefix,
+        defaultPackageFeePaisa: bdtToPaisa(parsed.data.defaultPackageFeeBdt),
+        sessionTimeoutMinutes: parsed.data.sessionTimeoutMinutes,
+        enforceDuplicateTrxIdCheck: parsed.data.enforceDuplicateTrxIdCheck,
+        requireFollowUpReminderAlerts: parsed.data.requireFollowUpReminderAlerts,
+        backupRetentionDays: parsed.data.backupRetentionDays,
+      };
+      await tx.updateSettings(next);
+      await tx.insertAuditLog(
+        buildAuditLog({
+          user: actor,
+          action: 'SETTINGS_UPDATE',
+          module: 'Settings',
+          recordType: 'ClinicSettings',
+          recordId: 'clinic_settings',
+          description: `Updated clinic operational settings (${next.operatingHoursStart}–${next.operatingHoursEnd}).`,
+          previousValues: {
+            operatingHoursStart: current.operatingHoursStart,
+            operatingHoursEnd: current.operatingHoursEnd,
+            defaultPackageFeePaisa: current.defaultPackageFeePaisa,
+          },
+          newValues: {
+            operatingHoursStart: next.operatingHoursStart,
+            operatingHoursEnd: next.operatingHoursEnd,
+            defaultPackageFeePaisa: next.defaultPackageFeePaisa,
+          },
+          success: true,
+          ipAddress: getClientIp(req),
+        }),
+      );
+      return next;
+    });
+    res.json({ settings: updated });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update settings.' });
+  }
+});
+
+router.post('/backups', requireAuth, requirePermission('backup.manage', 'Backup'), async (req: AuthenticatedRequest, res) => {
+  const repo = getRepository();
+  const actor = req.authUser!;
+  try {
+    const snapshot = await repo.exportBackupSnapshot();
+    const checksum = computeSha256(snapshot);
+
+    const backup = await repo.withTransaction(async (tx) => {
+      const existing = await tx.listBackups();
+      const seq = nextSequenceFromCodes(existing.map((b) => b.backupCode));
+      const record = {
+        id: `bkp-${crypto.randomUUID().slice(0, 8)}`,
+        backupCode: `BKP-${getDhakaYear()}-${String(seq).padStart(4, '0')}`,
+        createdAt: new Date().toISOString(),
+        createdById: actor.id,
+        createdByName: actor.name,
+        environmentMode: snapshot.settings.environmentMode,
+        scope: 'Full Clinic Database Snapshot',
+        recordCounts: {
+          patients: snapshot.patients.length,
+          treatments: snapshot.treatments.length,
+          sessions: snapshot.sessions.length,
+          payments: snapshot.payments.length,
+          expenses: snapshot.expenses.length,
+          auditLogs: snapshot.auditLogs.length,
+        },
+        checksumSha256: checksum,
+        status: 'Verified' as const,
+        notes: 'Manual verified backup initiated by administrator',
+      };
+      await tx.insertBackup(record, snapshot);
+      await tx.insertAuditLog(
+        buildAuditLog({
+          user: actor,
+          action: 'BACKUP_CREATE',
+          module: 'Backup',
+          recordType: 'Backup',
+          recordId: record.id,
+          description: `Created manual backup ${record.backupCode} (SHA-256: ${checksum.slice(0, 12)}...).`,
+          newValues: record.recordCounts,
+          success: true,
+          ipAddress: getClientIp(req),
+        }),
+      );
+      return record;
+    });
+    res.status(201).json({ backup });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Backup creation failed.' });
+  }
+});
+
+router.post('/backups/:id/restore', requireAuth, requirePermission('backup.manage', 'Backup'), async (req: AuthenticatedRequest, res) => {
+  const parsed = confirmSchema.safeParse(req.body);
+  if (!parsed.success || parsed.data.confirmPhrase !== 'CONFIRM RESTORE') {
+    res.status(400).json({ error: 'Type "CONFIRM RESTORE" to confirm database restore.' });
+    return;
+  }
+
+  const repo = getRepository();
+  const actor = req.authUser!;
+  try {
+    const backup = await repo.withTransaction(async (tx) => tx.findBackupById(String(req.params.id)));
+    if (!backup) {
+      res.status(404).json({ error: 'Backup record not found.' });
+      return;
+    }
+    const current = await repo.exportBackupSnapshot();
+    await repo.restoreBackupSnapshot(current, backup.id);
+    await repo.appendAuditLog(
+      buildAuditLog({
+        user: actor,
+        action: 'BACKUP_RESTORE',
+        module: 'Backup',
+        recordType: 'Backup',
+        recordId: backup.id,
+        description: `Restored clinic snapshot from backup ${backup.backupCode}.`,
+        success: true,
+        ipAddress: getClientIp(req),
+      }),
+    );
+    res.json({ ok: true, restoredBackup: backup.backupCode });
+  } catch (err) {
+    res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to restore backup.' });
+  }
+});
+
+router.post('/reset-demo', requireAuth, requirePermission('demo.reset', 'Settings'), async (req: AuthenticatedRequest, res) => {
+  const parsed = confirmSchema.safeParse(req.body);
+  if (!parsed.success || parsed.data.confirmPhrase !== 'RESET DEMO') {
+    res.status(400).json({ error: 'Type "RESET DEMO" to confirm resetting demo data.' });
+    return;
+  }
+
+  const repo = getRepository();
+  const actor = req.authUser!;
+  try {
+    await repo.resetDemoData({
+      id: actor.id,
+      name: actor.name,
+      role: actor.role,
+      ip: getClientIp(req),
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(403).json({ error: err instanceof Error ? err.message : 'Unable to reset demo data.' });
+  }
+});
+
+export default router;

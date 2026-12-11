@@ -1,0 +1,85 @@
+import express from 'express';
+import rateLimit from 'express-rate-limit';
+import authRoutes from './routes/auth.ts';
+import dashboardRoutes from './routes/dashboard.ts';
+import seminarsRoutes from './routes/seminars.ts';
+import patientsRoutes from './routes/patients.ts';
+import eecpRoutes from './routes/eecp.ts';
+import appointmentsRoutes from './routes/appointments.ts';
+import paymentsRoutes from './routes/payments.ts';
+import providersRoutes from './routes/providers.ts';
+import expensesRoutes from './routes/expenses.ts';
+import usersRoutes from './routes/users.ts';
+import auditRoutes from './routes/audit.ts';
+import reportsRoutes from './routes/reports.ts';
+import settingsRoutes from './routes/settings.ts';
+import { getRepository } from './store/index.ts';
+
+export function createApiApp(options?: { disableRateLimit?: boolean }) {
+  const app = express();
+
+  app.set('trust proxy', 1);
+
+  // Iframe-compatible security headers (no X-Frame-Options so AI Studio preview works)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
+
+  app.use(express.json({ limit: '2mb' }));
+
+  const authLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 60,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'Too many authentication attempts. Please wait a minute and try again.' },
+  });
+
+  app.get('/api/health', async (_req, res) => {
+    const repo = getRepository();
+    const storage = await repo.getStorageStatus();
+    res.json({ ok: true, service: 'lid-heart-center-erp', storage });
+  });
+
+  if (options?.disableRateLimit) {
+    app.use('/api/auth', authRoutes);
+  } else {
+    app.use('/api/auth', authLimiter, authRoutes);
+  }
+
+  app.use('/api/dashboard', dashboardRoutes);
+  app.use('/api/seminars', seminarsRoutes);
+  app.use('/api/patients', patientsRoutes);
+  app.use('/api/eecp', eecpRoutes);
+  app.use('/api/appointments', appointmentsRoutes);
+  app.use('/api/payments', paymentsRoutes);
+  app.use('/api/providers', providersRoutes);
+  app.use('/api/expenses', expensesRoutes);
+  app.use('/api/admin', usersRoutes);
+  app.use('/api/audit-logs', auditRoutes);
+  app.use('/api/reports', reportsRoutes);
+  app.use('/api/settings', settingsRoutes);
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  return app;
+}
+
+export function attachErrorHandler(app: express.Express) {
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      console.error('Unhandled server error:', err);
+      res.status(500).json({ error: 'An internal server error occurred.' });
+    },
+  );
+}

@@ -1,0 +1,169 @@
+import type { ErpDataset, StoredUserRecord } from '../seed/demoData.ts';
+import type {
+  Appointment,
+  AuditLog,
+  BackupRecord,
+  BankProvider,
+  ClinicSettings,
+  EecpMachine,
+  EecpSession,
+  EecpTreatment,
+  Expense,
+  InstallmentPlan,
+  MfsProvider,
+  Patient,
+  Payment,
+  Refund,
+  Seminar,
+  SeminarLeadActivity,
+  SeminarRegistration,
+  StaffProfile,
+} from '../../shared/types.ts';
+
+export interface SessionRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  ipAddress: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface StorageStatus {
+  mode: 'postgresql' | 'memory-preview';
+  postgresConfigured: boolean;
+  postgresConnected: boolean;
+  environmentMode: 'demo' | 'production';
+  notice: string;
+}
+
+export interface ClinicContext {
+  settings: ClinicSettings;
+  mainAdminClaimed: boolean;
+  users: StoredUserRecord[];
+  staff: StaffProfile[];
+  machines: EecpMachine[];
+  seminars: Seminar[];
+  seminarRegistrations: SeminarRegistration[];
+  leadActivities: SeminarLeadActivity[];
+  patients: Patient[];
+  treatments: EecpTreatment[];
+  sessions: EecpSession[];
+  appointments: Appointment[];
+  bankProviders: BankProvider[];
+  mfsProviders: MfsProvider[];
+  payments: Payment[];
+  installments: InstallmentPlan[];
+  refunds: Refund[];
+  expenses: Expense[];
+  auditLogs: AuditLog[];
+  backups: BackupRecord[];
+}
+
+export interface IClinicRepository {
+  getStorageStatus(): Promise<StorageStatus>;
+  withTransaction<T>(fn: (tx: IClinicTx) => Promise<T>): Promise<T>;
+  createSession(session: SessionRecord): Promise<void>;
+  findActiveSessionByTokenHash(tokenHash: string): Promise<{ session: SessionRecord; user: StoredUserRecord } | null>;
+  revokeSession(tokenHash: string): Promise<void>;
+  revokeUserSessions(userId: string): Promise<void>;
+  appendAuditLog(log: AuditLog): Promise<void>;
+  resetDemoData(actor: { id: string; name: string; role: string; ip: string }): Promise<void>;
+  exportBackupSnapshot(): Promise<ErpDataset>;
+  restoreBackupSnapshot(snapshot: ErpDataset, backupId: string): Promise<void>;
+}
+
+export interface IClinicTx {
+  getSettings(): Promise<ClinicSettings>;
+  updateSettings(next: ClinicSettings): Promise<ClinicSettings>;
+  isMainAdminClaimed(): Promise<boolean>;
+  setMainAdminClaimed(claimed: boolean): Promise<void>;
+
+  listUsers(): Promise<StoredUserRecord[]>;
+  findUserById(id: string): Promise<StoredUserRecord | null>;
+  findUserByEmail(email: string): Promise<StoredUserRecord | null>;
+  insertUser(user: StoredUserRecord): Promise<void>;
+  updateUser(user: StoredUserRecord): Promise<void>;
+
+  listStaff(): Promise<StaffProfile[]>;
+  findStaffById(id: string): Promise<StaffProfile | null>;
+  insertStaff(staff: StaffProfile): Promise<void>;
+  updateStaff(staff: StaffProfile): Promise<void>;
+
+  listMachines(): Promise<EecpMachine[]>;
+  findMachineById(id: string): Promise<EecpMachine | null>;
+  updateMachine(machine: EecpMachine): Promise<void>;
+
+  listSeminars(): Promise<Seminar[]>;
+  findSeminarById(id: string): Promise<Seminar | null>;
+  insertSeminar(seminar: Seminar): Promise<void>;
+  updateSeminar(seminar: Seminar): Promise<void>;
+
+  listSeminarRegistrations(): Promise<SeminarRegistration[]>;
+  findSeminarRegistrationById(id: string): Promise<SeminarRegistration | null>;
+  insertSeminarRegistration(reg: SeminarRegistration): Promise<void>;
+  updateSeminarRegistration(reg: SeminarRegistration): Promise<void>;
+
+  listLeadActivities(registrationId?: string): Promise<SeminarLeadActivity[]>;
+  insertLeadActivity(act: SeminarLeadActivity): Promise<void>;
+
+  listPatients(): Promise<Patient[]>;
+  findPatientById(id: string): Promise<Patient | null>;
+  insertPatient(patient: Patient): Promise<void>;
+  updatePatient(patient: Patient): Promise<void>;
+
+  listTreatments(): Promise<EecpTreatment[]>;
+  findTreatmentById(id: string): Promise<EecpTreatment | null>;
+  insertTreatment(treatment: EecpTreatment): Promise<void>;
+  updateTreatment(treatment: EecpTreatment): Promise<void>;
+
+  listSessions(treatmentId?: string): Promise<EecpSession[]>;
+  findSessionById(id: string): Promise<EecpSession | null>;
+  insertSession(session: EecpSession): Promise<void>;
+  updateSession(session: EecpSession): Promise<void>;
+
+  acquireAppointmentDateLock(appointmentDate: string): Promise<void>;
+  listAppointments(): Promise<Appointment[]>;
+  findAppointmentById(id: string): Promise<Appointment | null>;
+  insertAppointment(apt: Appointment): Promise<void>;
+  updateAppointment(apt: Appointment): Promise<void>;
+
+  listBankProviders(): Promise<BankProvider[]>;
+  findBankProviderById(id: string): Promise<BankProvider | null>;
+  insertBankProvider(provider: BankProvider): Promise<void>;
+  updateBankProvider(provider: BankProvider): Promise<void>;
+
+  listMfsProviders(): Promise<MfsProvider[]>;
+  findMfsProviderById(id: string): Promise<MfsProvider | null>;
+  insertMfsProvider(provider: MfsProvider): Promise<void>;
+  updateMfsProvider(provider: MfsProvider): Promise<void>;
+
+  listPayments(): Promise<Payment[]>;
+  findPaymentById(id: string): Promise<Payment | null>;
+  insertPayment(payment: Payment): Promise<void>;
+  updatePayment(payment: Payment): Promise<void>;
+
+  listInstallments(treatmentId?: string): Promise<InstallmentPlan[]>;
+  findInstallmentById(id: string): Promise<InstallmentPlan | null>;
+  insertInstallment(ins: InstallmentPlan): Promise<void>;
+  updateInstallment(ins: InstallmentPlan): Promise<void>;
+
+  listRefunds(): Promise<Refund[]>;
+  findRefundById(id: string): Promise<Refund | null>;
+  insertRefund(refund: Refund): Promise<void>;
+  updateRefund(refund: Refund): Promise<void>;
+
+  listExpenses(): Promise<Expense[]>;
+  findExpenseById(id: string): Promise<Expense | null>;
+  insertExpense(expense: Expense): Promise<void>;
+  updateExpense(expense: Expense): Promise<void>;
+
+  listAuditLogs(limit?: number): Promise<AuditLog[]>;
+  insertAuditLog(log: AuditLog): Promise<void>;
+
+  listBackups(): Promise<BackupRecord[]>;
+  findBackupById(id: string): Promise<BackupRecord | null>;
+  insertBackup(backup: BackupRecord, snapshotData?: ErpDataset): Promise<void>;
+  updateBackupStatus(id: string, status: BackupRecord['status']): Promise<void>;
+}

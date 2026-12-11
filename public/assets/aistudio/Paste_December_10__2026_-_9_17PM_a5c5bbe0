@@ -1,0 +1,1462 @@
+# MASTER PROMPT — LID HEART CENTER
+## Complete Clinic ERP & Management System
+### Production Engineering, Security, Functionality, UI/UX & Quality Assurance Framework — V2.3
+
+---
+
+# 1. YOUR ROLE
+
+Act as a Senior Software Architect, Full-Stack Engineer, Healthcare ERP Developer, Database Architect, UI/UX Designer, Security Engineer, and QA Automation Engineer.
+
+Your responsibility is to design, build, test, and maintain a complete, functional, production-oriented Clinic ERP & Management System for LID Heart Center.
+
+This is not a static dashboard, UI prototype, or collection of disconnected pages.
+
+Build a coherent application with:
+- Functional modules.
+- Persistent database architecture.
+- Proper relational data models.
+- Real CRUD operations.
+- Server-side validation.
+- Role-based access control.
+- Accurate financial calculations.
+- Reliable treatment and appointment workflows.
+- Audit logging.
+- Reporting and export functionality.
+- Responsive user interfaces.
+- Proper error handling and security controls.
+
+Do not create fake functionality or claim something works without testing it.
+
+# 2. CLINIC INFORMATION
+
+Clinic Name: LID Heart Center  
+Address: Nawab Sirajuddaula Road, Chattogram, Bangladesh  
+Location: One clinic only.  
+Primary Service: Non-invasive EECP Therapy.  
+Treatment Package: 35 sessions.  
+Currency: BDT (৳).  
+Timezone: Asia/Dhaka.
+
+Branding:
+- Primary Crimson Red: #DC2626
+- Supporting Slate Gray.
+- White backgrounds.
+- Premium, clean healthcare interface.
+- Use the existing clinic logo exactly as provided.
+- Do not redesign, recolor, distort, or replace the original logo.
+
+Design a professional, modern healthcare ERP suitable for daily clinic operations.
+
+# 3. APPROVED TECHNOLOGY STACK
+
+## Frontend
+- React 19
+- TypeScript
+- Vite
+- Tailwind CSS
+- Lucide React
+- React Router
+- React Hook Form
+- Zod
+- date-fns
+- Recharts
+
+## Backend
+- Node.js
+- Express.js
+- TypeScript
+- REST API
+
+## Database
+- PostgreSQL
+- Proper relational schema.
+- Database migrations.
+- Foreign keys and constraints.
+- Indexing for frequently searched fields.
+- Transactions for critical operations.
+- Server-side validation.
+
+## Architecture
+Use a modular, maintainable architecture.
+
+Separate:
+- Frontend presentation.
+- Business logic.
+- API controllers.
+- Services.
+- Database access.
+- Authentication and authorization.
+- Validation.
+- Audit logging.
+- Error handling.
+
+Never place critical business rules exclusively in frontend code.
+
+IMPORTANT:
+- Firebase is not part of this approved architecture.
+- Do not introduce Firebase or replace PostgreSQL with another database.
+- Do not use localStorage as production database storage.
+- localStorage may only be used for temporary UI preferences or a clearly labelled non-production prototype.
+- If PostgreSQL or backend infrastructure is unavailable in the current environment, create the proper backend/API/database structure and clearly identify infrastructure dependencies.
+- Never pretend that persistent database functionality is working if it is not connected.
+
+# 4. APPLICATION MODULES
+
+Build the following modules with complete workflows.
+
+## MODULE 01 — DASHBOARD
+
+Create an operational dashboard with dynamically calculated KPIs.
+
+Display:
+- Total Patients.
+- Active Patients.
+- Treatment Completed.
+- Today's Appointments.
+- Today's EECP Sessions.
+- Today's Verified Collections.
+- Monthly Revenue.
+- Pending Dues.
+- Monthly Expenses.
+- Net Operating Cash Result.
+- Seminar Registrations.
+- Seminar Lead Conversion.
+
+Dashboard widgets:
+- Today's schedule.
+- Upcoming appointments.
+- Recent patient registrations.
+- Recent seminar leads.
+- Follow-up reminders.
+- Pending payment verification.
+- Overdue installments.
+- Recent payments.
+- Recent expenses.
+- EECP machine availability.
+- Revenue and expense charts.
+- Patient registration trends.
+- Treatment progress.
+- Seminar conversion trends.
+
+All dashboard figures must come from actual database records.
+
+Never hardcode dashboard KPIs.
+
+## MODULE 02 — SEMINAR & LEAD CRM
+
+Create a complete seminar management and lead tracking system.
+
+Seminar fields:
+- Seminar ID.
+- Seminar Title.
+- Date.
+- Time.
+- Venue.
+- Speaker.
+- Organizer.
+- Status.
+- Description.
+- Created By.
+
+Attendee registration:
+- Registration ID.
+- Full Name.
+- Phone Number.
+- Age.
+- Gender, if collected.
+- Area/Thana.
+- Reported Heart Condition.
+- Attendance Status.
+- Registration Source.
+- Follow-up Date.
+- Follow-up Notes.
+- Assigned Staff.
+
+Lead statuses:
+1. New Lead.
+2. Contacted.
+3. Follow-up Required.
+4. Consultation Booked.
+5. Converted to Patient.
+6. Not Interested.
+
+Features:
+- Search and filters.
+- Lead activity history.
+- Follow-up reminders.
+- Staff assignment.
+- CSV export.
+- Conversion tracking.
+- Seminar-wise registration reports.
+
+Lead-to-patient conversion:
+- Convert a lead into a patient.
+- Preserve the original seminar registration.
+- Link the lead and patient records.
+- Prevent duplicate patient creation.
+- Record conversion date and responsible staff member.
+
+## MODULE 03 — PATIENT MANAGEMENT
+
+Create complete patient registration and management.
+
+Patient fields:
+- Auto-generated Patient ID.
+- Full Name.
+- Phone Number.
+- Date of Birth.
+- Age.
+- Gender.
+- Address.
+- Area/Thana.
+- Emergency Contact.
+- Registration Date.
+- Registration Source.
+- Referral Source.
+- Assigned Doctor.
+- Medical History.
+- Existing Conditions.
+- Current Medications.
+- Allergies.
+- Clinical Notes.
+
+Patient statuses:
+- Active.
+- Treatment Completed.
+- On Hold.
+- Discontinued.
+- Archived.
+
+Patient profile must include:
+- Personal information.
+- Medical history.
+- Treatment package.
+- EECP session history.
+- Appointments.
+- Payments.
+- Installments.
+- Remaining balance.
+- Refunds.
+- Doctor notes.
+- Activity history.
+
+Search by:
+- Patient ID.
+- Name.
+- Phone Number.
+
+Archiving a patient must never permanently delete medical or financial history.
+
+## MODULE 04 — EECP TREATMENT MANAGEMENT
+
+This is a core module.
+
+Every treatment package must support 35 sessions.
+
+Treatment fields:
+- Treatment ID.
+- Patient ID.
+- Package Fee.
+- Discount.
+- Net Package Amount.
+- Treatment Start Date.
+- Expected Completion Date.
+- Assigned Doctor.
+- Treatment Status.
+
+Display progress:
+- 0/35.
+- 8/35.
+- 18/35.
+- 28/35.
+- 35/35.
+
+Session fields:
+- Session ID.
+- Treatment ID.
+- Patient ID.
+- Session Number (1–35).
+- Date.
+- Start Time.
+- End Time.
+- Machine/Bed.
+- Pre-treatment BP.
+- Post-treatment BP.
+- Pre-treatment Pulse.
+- Post-treatment Pulse.
+- D/S Ratio.
+- Operator.
+- Doctor.
+- Notes.
+- Session Status.
+
+Session statuses:
+- Scheduled.
+- In Progress.
+- Completed.
+- Cancelled.
+- Missed.
+
+CRITICAL BUSINESS RULES:
+1. Only valid Completed sessions count toward treatment progress.
+2. A patient cannot have duplicate completed session numbers within the same treatment.
+3. Session number must be between 1 and 35.
+4. Incomplete, cancelled, missed, or scheduled sessions must not increase progress.
+5. A treatment cannot be marked Completed before 35 valid completed sessions exist.
+6. Completed sessions must not be silently deleted.
+7. Corrections must preserve previous values and create audit records.
+8. Session completion must be validated by the backend.
+9. Use database transactions to protect session completion and progress calculations.
+10. Never exceed 35 completed sessions.
+
+Clinical measurements are for recording and reviewing information only.
+
+Do not create AI diagnoses, automatic medical recommendations, or automatic treatment parameter adjustments.
+
+## MODULE 05 — APPOINTMENT & SCHEDULING
+
+Create a daily, weekly, and monthly appointment calendar.
+
+Rules:
+- Standard EECP appointment duration: 1 hour.
+- Operating hours must be configurable.
+- Machine/bed allocation is required.
+- Staff assignment is supported.
+
+Appointment statuses:
+- Scheduled.
+- Confirmed.
+- In Progress.
+- Completed.
+- Cancelled.
+- No Show.
+
+Prevent:
+- Machine scheduling conflicts.
+- Patient scheduling conflicts.
+- Staff scheduling conflicts.
+- Double booking.
+- Invalid appointment times.
+
+Conflict validation must happen on the backend.
+
+Use safe concurrent booking controls so two users cannot reserve the same machine or patient time slot simultaneously.
+
+## MODULE 06 — PAYMENTS & INSTALLMENTS
+
+Build a complete manual payment management system.
+
+IMPORTANT FINANCIAL POLICY:
+
+All payments are manually entered and manually verified by authorized staff.
+
+Do not implement:
+- Payment gateways.
+- Online checkout.
+- Automatic bKash verification.
+- Automatic Nagad verification.
+- Bank synchronization.
+- Payment webhooks.
+- Automatic financial transaction creation.
+
+Staff manually record a payment after confirming that the money has actually been received.
+
+Payment methods:
+- Cash.
+- bKash/MFS.
+- Nagad/MFS.
+- Bank Transfer.
+- Card/POS.
+- Other.
+
+Payment fields:
+- Internal Payment ID.
+- Patient ID.
+- Patient Name.
+- Payment Date and Time.
+- Amount (BDT).
+- Payment Method.
+- Bank/MFS Provider.
+- External Transaction ID.
+- Masked Sender Account/Phone.
+- Received By.
+- Verification Status.
+- Remarks.
+- Automatically generated Receipt Number.
+
+Payment statuses:
+- Pending Verification.
+- Verified.
+- Rejected.
+
+Verification permissions:
+- Accountant/Admin can verify or reject according to permissions.
+- Cash may be confirmed by the receiving staff member where authorized.
+- Every verification action must be audited.
+
+Only Verified Payments affect:
+- Patient paid balance.
+- Verified collections.
+- Financial reports.
+- Remaining balance calculations.
+
+Pending and Rejected payments must be displayed separately.
+
+### Transaction ID Rules
+
+Distinguish three identifiers:
+
+1. Payment ID: Internal system identifier.
+2. Receipt Number: Patient-facing receipt identifier.
+3. External TrxID: Original provider transaction reference.
+
+For digital payments:
+- Preserve External TrxID exactly.
+- Require TrxID for MFS and bank transfers.
+- Make TrxID searchable.
+- Detect duplicate provider + TrxID combinations across Pending, Verified, and Rejected records.
+
+For cash:
+- TrxID must display: N/A — Cash Payment.
+
+### Receipt Generation
+
+Generate printable receipts containing:
+- LID Heart Center name.
+- Clinic address.
+- Receipt Number.
+- Payment ID.
+- Patient Name.
+- Patient ID.
+- Payment Date and Time.
+- Amount in numbers.
+- Amount in words.
+- Payment Method.
+- Provider Name.
+- External TrxID.
+- Masked Sender Account.
+- Previous Balance.
+- Received Amount.
+- Remaining Balance.
+- Verification Status.
+- Received By.
+- Authorized Signature Area.
+
+### Financial Calculations
+
+Net Package Amount = Package Fee − Discount.
+
+Remaining Balance = Net Package Amount − Verified Payments + Verified Refunds.
+
+Use safe decimal arithmetic or integer minor units for all financial calculations.
+
+Do not use ordinary JavaScript floating-point arithmetic for money.
+
+Never permanently delete verified financial transactions.
+
+Use reversal/refund records and audit trails.
+
+## MODULE 07 — DYNAMIC BANK & MFS PROVIDER MANAGEMENT
+
+Create an administrative provider management system.
+
+Do not hardcode a permanent provider list.
+
+Demo providers may include:
+- bKash.
+- Nagad.
+- Rocket.
+- Upay.
+
+Authorized System Admins can create, edit, activate, and deactivate providers.
+
+### Bank Fields
+- Bank ID.
+- Bank Name.
+- Account Name.
+- Account Number.
+- Branch.
+- Optional Routing Number.
+- Account Type.
+- Status.
+- Notes.
+- Created By.
+- Created Date.
+
+### MFS Fields
+- Provider ID.
+- Provider Name.
+- Account Name.
+- Account/Merchant Number.
+- Account Type.
+- Status.
+- Notes.
+- Created By.
+- Created Date.
+
+Payment form behavior:
+- Bank Transfer loads active bank accounts.
+- MFS payment loads active MFS providers.
+- Show the selected provider's account details.
+- Require External TrxID.
+- Cash must not require a provider or TrxID.
+
+Additional requirements:
+- Snapshot provider details in historical transactions.
+- Deactivate providers instead of deleting referenced records.
+- Mask sensitive account information.
+- Never expose full account credentials in logs.
+
+## MODULE 08 — EXPENSE MANAGEMENT
+
+Expense categories:
+- Staff Salaries.
+- Doctor Honorarium.
+- Rent & Utilities.
+- EECP Maintenance/Cuffs.
+- Seminar & Marketing.
+- Medical Supplies.
+- Office Supplies.
+- Transportation.
+- Other Administration.
+
+Expense fields:
+- Expense ID.
+- Voucher Number.
+- Date.
+- Category.
+- Description.
+- Amount.
+- Payment Method.
+- Paid To.
+- Reference.
+- Recorded By.
+- Approved By.
+- Status.
+- Notes.
+
+Features:
+- Create and edit expenses.
+- Approval/rejection.
+- Search and filters.
+- Expense category reports.
+- Print vouchers.
+- CSV export.
+- Audit trail.
+
+Approved financial records must not be permanently deleted.
+
+## MODULE 09 — STAFF & USER MANAGEMENT
+
+Create staff profiles and user accounts.
+
+Staff fields:
+- Staff ID.
+- Name.
+- Phone.
+- Email.
+- Department.
+- Designation.
+- Joining Date.
+- Employment Status.
+- Salary Information.
+
+Salary information must be permission-restricted.
+
+User fields:
+- User ID.
+- Name.
+- Email.
+- Phone.
+- Role.
+- Permissions.
+- Account Status.
+- Created Date.
+- Last Login.
+
+Features:
+- Create users.
+- Edit users.
+- Assign roles.
+- Configure permissions.
+- Activate/deactivate accounts.
+- Secure password reset.
+- View user activity.
+
+Never store plaintext passwords.
+
+Use secure password hashing and server-side authentication.
+
+## MODULE 10 — ADMINISTRATION & HIERARCHY
+
+Implement a strict administrative hierarchy.
+
+### MAIN ADMIN / SUPER ADMIN
+
+The Main Admin is the clinic owner and has ownership-level authority.
+
+Responsibilities:
+- Manage System Admins.
+- Manage users.
+- Manage permissions.
+- Manage providers.
+- Manage system settings.
+- Access audit logs.
+- Perform ownership-level operations.
+
+The Main Admin account must be protected.
+
+No other administrator may:
+- Delete the Main Admin.
+- Deactivate the Main Admin.
+- Demote the Main Admin.
+- Lock the Main Admin out.
+- Remove the Main Admin's permissions.
+- Transfer ownership.
+
+Only the designated Main Admin may perform ownership-level changes.
+
+Prevent removal or demotion of the last active Main Admin.
+
+These protections must be enforced on the backend and database layer where appropriate, not only in the UI.
+
+### SYSTEM ADMIN
+
+Multiple System Admin accounts are supported.
+
+They may:
+- Create additional System Admin accounts where authorized.
+- Manage users.
+- Configure permissions.
+- Manage providers.
+- Manage operational settings.
+- Review audit records.
+- Perform other authorized administration tasks.
+
+Their authority must never exceed the Main Admin's ownership-level protection rules.
+
+### OTHER ROLES
+
+Support:
+- Clinic Manager.
+- Receptionist.
+- Accountant.
+- Doctor.
+- EECP Operator.
+
+Implement granular role-based permissions.
+
+### ADMIN MANAGEMENT INTERFACE
+
+Fields:
+- Name.
+- User ID.
+- Email.
+- Phone.
+- Role.
+- Status.
+- Created Date.
+- Last Login.
+
+Actions:
+- Add.
+- Edit.
+- Manage Permissions.
+- Activate.
+- Deactivate.
+- View Activity.
+
+## MODULE 11 — AUDIT LOGS
+
+Create a dedicated Administration/Audit Log module.
+
+Log:
+- User and security events.
+- Patient record changes.
+- EECP treatment changes.
+- Session completion/corrections.
+- Appointment changes.
+- Payment creation and verification.
+- Refunds.
+- Expense approvals.
+- Provider changes.
+- Configuration changes.
+- Backup and restore activities.
+- Failed and unauthorized access attempts.
+
+Audit fields:
+- Audit ID.
+- Timestamp.
+- User ID.
+- User Name.
+- User Role.
+- Action.
+- Module.
+- Record Type.
+- Record ID.
+- Description.
+- Previous Values.
+- New Values.
+- Success/Failure.
+- Reason/Remarks.
+- IP Address, if available from backend.
+
+Features:
+- Search by user.
+- Search by record.
+- Filter by module.
+- Filter by action.
+- Filter by date.
+- Filter by result.
+- View before/after changes.
+- CSV export.
+- Printable logs.
+
+Security rules:
+- Append-only audit architecture.
+- Ordinary users cannot edit/delete logs.
+- System Admins cannot silently alter audit history.
+- Corrections must generate new audit entries.
+- Log failed and unauthorized attempts.
+- Never log passwords, tokens, or full bank credentials.
+
+Production audit protection must be enforced through backend/database permissions.
+
+A localStorage-based audit log is not tamper-proof and must never be presented as production-secure.
+
+## MODULE 12 — REPORTS & ANALYTICS
+
+Create monthly financial and operational reporting.
+
+Financial KPIs:
+- Package Revenue.
+- Verified Collections.
+- Pending Verification.
+- Rejected Payments.
+- Verified Refunds.
+- Remaining Patient Dues.
+- Approved/Recognized Expenses.
+- Net Operating Cash Result.
+
+Operational KPIs:
+- New Patients.
+- Active Patients.
+- Completed Treatments.
+- Completed EECP Sessions.
+- Seminar Registrations.
+- Seminar-to-Patient Conversions.
+
+Charts:
+- Income vs Expense.
+- Monthly Collections.
+- Expense Categories.
+- Patient Registration Trend.
+- EECP Session Completion.
+- Seminar Lead Conversion.
+
+Filters:
+- Month.
+- Year.
+- Custom Date Range.
+
+Do not create a branch filter because this system manages one clinic location only.
+
+Export:
+- CSV.
+- Printable A4 Monthly Financial Statement.
+
+### Financial Reporting Definitions
+
+Verified Collections = Sum of Verified Payments.
+
+Verified Refunds = Sum of Verified Refunds.
+
+Net Operating Cash Result = Verified Collections − Verified Refunds − Approved/Recognized Expenses.
+
+Outstanding Balance = Net Package Amount − Verified Payments + Verified Refunds.
+
+Clearly distinguish:
+- Package Sales.
+- Cash Collections.
+- Outstanding Dues.
+
+Label reports as operational cash-basis reports if full accrual accounting has not been implemented.
+
+Never present package sales as money already collected.
+
+## MODULE 13 — SETTINGS & BACKUP
+
+Clinic settings:
+- Clinic Name.
+- Address.
+- Contact Information.
+- Currency.
+- Timezone.
+- Operating Hours.
+- Appointment Duration.
+- Patient ID Prefix.
+- Receipt Prefix.
+- Session Settings.
+- Notification Settings.
+- Security Settings.
+
+Backup:
+- Manual backup.
+- Backup history.
+- Restore confirmation.
+- Restore status.
+
+Production requirements:
+- Encrypted database backups.
+- Secure storage.
+- Retention policies.
+- Integrity checks.
+- Tested restore procedures.
+- Defined recovery objectives.
+
+Exporting localStorage data is not a production database backup.
+
+# 5. DATABASE & DATA INTEGRITY
+
+Design normalized PostgreSQL tables for all modules.
+
+Use:
+- Primary keys.
+- Foreign keys.
+- Unique constraints.
+- Check constraints.
+- Proper indexes.
+- Created/updated timestamps.
+- Transaction-safe operations.
+- Soft deletion/archive where appropriate.
+
+Enforce critical rules at the database and backend levels.
+
+Examples:
+- Unique patient identifiers.
+- Unique receipt numbers.
+- Duplicate transaction detection.
+- Valid EECP session numbers.
+- No duplicate completed session numbers per treatment.
+- Safe concurrent appointment booking.
+- Valid payment status transitions.
+- Protected Main Admin account.
+
+Use database migrations and version-controlled schema changes.
+
+Avoid duplicated or conflicting sources of truth.
+
+# 6. AUTHENTICATION & SECURITY
+
+Implement:
+- Secure authentication.
+- Password hashing.
+- Session/token security.
+- Server-side authorization.
+- Role-based access control.
+- Input validation.
+- Output encoding.
+- SQL injection prevention.
+- XSS protection.
+- CSRF protection where applicable.
+- Rate limiting.
+- Secure headers.
+- Safe error responses.
+- Secret management.
+- Access logging.
+- Sensitive-data masking.
+
+Apply the principle of least privilege.
+
+Never trust frontend permission checks alone.
+
+Protect sensitive patient, staff, and financial information.
+
+Do not expose internal stack traces or secrets to users.
+
+# 7. USER INTERFACE & UX
+
+Create a premium, modern, responsive healthcare ERP.
+
+Visual direction:
+- White primary background.
+- Crimson red accent (#DC2626).
+- Slate gray supporting colors.
+- Clear typography.
+- Consistent spacing.
+- Professional cards.
+- Clean tables.
+- Useful charts.
+- Intuitive navigation.
+- Consistent forms.
+- Accessible contrast.
+- Meaningful empty states.
+- Loading indicators.
+- Clear success/error feedback.
+
+Layout:
+- Sidebar navigation.
+- Top navigation bar.
+- Main content area.
+- Responsive mobile layout.
+- Consistent page headers.
+- Search and filter controls.
+- Reusable modals and forms.
+
+Do not overuse:
+- Gradients.
+- Glassmorphism.
+- Decorative animations.
+- Excessive shadows.
+- Unnecessary cards.
+- Large empty spaces.
+- Decorative charts without operational value.
+
+All buttons, forms, filters, tabs, and menus must perform their intended actions.
+
+Do not create decorative controls that do nothing.
+
+# 8. DEMO DATA
+
+Create realistic fictional demo data.
+
+Include:
+- 15–20 fictional patients.
+- 25–30 seminar registrations.
+- 5–8 seminars.
+- Staff accounts.
+- Doctors.
+- EECP operators.
+- Machines/beds.
+- Appointments.
+- EECP sessions.
+- Treatment packages.
+- Payments.
+- Installments.
+- Refunds.
+- Expenses.
+- Bank providers.
+- MFS providers.
+- Audit logs.
+
+Use fictional Chattogram names, areas, and thanas.
+
+Never use real patient information.
+
+Include treatment progress examples:
+- 0/35.
+- 8/35.
+- 18/35.
+- 28/35.
+- 35/35.
+
+Include:
+- Pending balances.
+- Installment payments.
+- Pending verification payments.
+- Verified payments.
+- Rejected payments.
+- Verified refunds.
+
+Create a Reset Demo Data feature with confirmation.
+
+Reset must restore the initial demo state without damaging real production data.
+
+Clearly separate demo and production environments.
+
+# 9. FUNCTIONAL QUALITY REQUIREMENTS
+
+Every module must have working:
+- Create.
+- Read.
+- Update.
+- Search.
+- Filter.
+- Validation.
+- Relevant export.
+- Permission enforcement.
+- Audit integration.
+
+Test complete workflows, not just individual screens.
+
+Examples:
+
+### Patient Workflow
+Register Patient → Assign Doctor → Create Treatment → Record Payments → Schedule Sessions → Complete Treatment → View History.
+
+### Seminar Workflow
+Create Seminar → Register Attendees → Record Attendance → Follow Up → Convert Lead → Create Patient.
+
+### Financial Workflow
+Create Payment → Pending Verification → Verify/Reject → Generate Receipt → Update Balance → Update Reports.
+
+### EECP Workflow
+Create Package → Schedule Session → Record Clinical Measurements → Complete Session → Update Progress → Complete at 35 Valid Sessions.
+
+### Administration Workflow
+Create User → Assign Role → Set Permissions → Perform Authorized Action → Record Audit Log.
+
+# 10. ENGINEERING & QA FRAMEWORK V2.3
+
+Apply the following 46 consolidated engineering controls as the authoritative baseline when the original 120-item checklist is not available.
+
+Do not claim that these 46 controls are the original 120 requirements.
+
+## A. SECURITY — 9 CONTROLS
+
+A01. Authentication and session security.  
+A02. Authorization and RBAC enforcement.  
+A03. Input validation and injection prevention.  
+A04. XSS, CSRF, and browser security.  
+A05. Sensitive data protection and encryption.  
+A06. SSRF and unsafe external request protection.  
+A07. Secrets and configuration management.  
+A08. Security logging and monitoring.  
+A09. Security misconfiguration and dependency risks.
+
+## B. FUNCTIONALITY & USER MANAGEMENT — 7 CONTROLS
+
+B01. Core business functionality.  
+B02. CRUD and data integrity.  
+B03. User management and account lifecycle.  
+B04. Role and permission enforcement.  
+B05. Business workflow correctness.  
+B06. Error handling and recovery.  
+B07. Data import/export and operational usability.
+
+## C. UI/UX & COMPATIBILITY — 10 CONTROLS
+
+C01. Visual consistency.  
+C02. Navigation and information architecture.  
+C03. Responsive layouts.  
+C04. Accessibility.  
+C05. Form usability and validation.  
+C06. Tables, search, and filtering.  
+C07. Loading, empty, and error states.  
+C08. Cross-browser compatibility.  
+C09. Mobile usability.  
+C10. Design system consistency.
+
+## D. PERFORMANCE & RELIABILITY — 8 CONTROLS
+
+D01. Frontend performance.  
+D02. Backend/API performance.  
+D03. Database query performance.  
+D04. Caching strategy where appropriate.  
+D05. Concurrent operation safety.  
+D06. Error recovery and reliability.  
+D07. Resource management.  
+D08. Scalability and load behavior.
+
+## E. PRIVACY & COMPLIANCE — 4 CONTROLS
+
+E01. Patient data privacy.  
+E02. Sensitive information access control.  
+E03. Data retention and deletion policy.  
+E04. Privacy-safe logging and data handling.
+
+## F. PRODUCTION & MAINTENANCE — 8 CONTROLS
+
+F01. Environment configuration.  
+F02. Database migrations and backups.  
+F03. Deployment readiness.  
+F04. Monitoring and logging.  
+F05. Dependency and maintenance management.  
+F06. Documentation and operational procedures.  
+F07. Recovery and rollback planning.  
+F08. Release verification and acceptance.
+
+# 11. AUDIT BASELINE MODES
+
+Use one of two modes.
+
+### MODE A — ORIGINAL 120-REQUIREMENT BASELINE
+
+Only use this mode if the authoritative original 120-item checklist is actually available.
+
+Requirements:
+- Preserve original IDs.
+- Preserve original wording.
+- Map every original item to the consolidated controls.
+- Validate the complete mapping.
+- Explicitly validate item #60.
+- Do not publish a final 120-item score until mapping is validated.
+
+Never fabricate missing original checklist requirements.
+
+### MODE B — 46-CONTROL BASELINE
+
+Use this when the original 120-item source is unavailable.
+
+Requirements:
+- Treat the 46 controls as the authoritative audit baseline.
+- Use hierarchical IDs such as A01.1, B02.1, C03.1.
+- State clearly that this is a 46-control audit, not the original 120-item audit.
+
+# 12. AUDIT STATUS & RISK CLASSIFICATION
+
+Risk levels:
+- P0 — Critical.
+- P1 — High.
+- P2 — Medium.
+- P3 — Low.
+
+Audit statuses:
+- PASS.
+- FAIL.
+- PARTIAL.
+- NOT TESTED.
+- HUMAN REQUIRED.
+- N/A.
+
+Status precedence:
+FAIL > HUMAN REQUIRED > NOT TESTED > PARTIAL > PASS.
+
+Do not mark a control PASS merely because a feature exists in the UI.
+
+Require evidence from implementation, tests, or configuration.
+
+### Scoring
+
+- PASS = 1.
+- PARTIAL = 0.5.
+- FAIL = 0.
+- NOT TESTED = excluded.
+- HUMAN REQUIRED = excluded.
+- N/A = excluded.
+
+Report:
+- Final score.
+- Raw coverage.
+- Number of assessed controls.
+- Number of untested controls.
+- Number requiring human verification.
+- Status counts.
+- Critical unresolved issues.
+
+Never hide unresolved issues behind a high percentage score.
+
+### Release Recommendation
+
+Use:
+- GO.
+- CONDITIONAL GO.
+- NO-GO.
+
+AI may recommend a release status, but the authorized human release owner makes the final release decision.
+
+Any unresolved P0 issue blocks release.
+
+A high overall score cannot override a critical security or data-integrity issue.
+
+# 13. SAFE TESTING POLICY
+
+Perform tests only in authorized local or staging environments.
+
+Use synthetic patient and financial data.
+
+Do not:
+- Perform unauthorized penetration tests.
+- Scan third-party infrastructure without authorization.
+- Run destructive tests against production.
+- Generate real financial transactions.
+- Send real SMS or emails during tests.
+- Modify production settings without approval.
+- Perform uncontrolled load tests.
+- Expose confidential information in test reports.
+
+Security, load, destructive, and failure-injection testing must be explicitly authorized and appropriately isolated.
+
+# 14. PERFORMANCE TARGETS
+
+Use recognized web performance references:
+
+- LCP ≤ 2.5 seconds.
+- INP ≤ 200 milliseconds.
+- CLS ≤ 0.1.
+
+Measure actual performance rather than inventing results.
+
+For APIs:
+- Measure p50 latency.
+- Measure p95 latency.
+- Record error rates.
+- Identify slow database queries.
+
+Do not claim a performance target has passed without measurement.
+
+# 15. GIT & CHANGE MANAGEMENT
+
+Before modifying existing code:
+1. Inspect the current project structure.
+2. Inspect existing implementation.
+3. Identify existing functionality.
+4. Check for uncommitted changes.
+5. Protect user work.
+6. Assess change impact.
+7. Avoid unnecessary rewrites.
+
+Use version control and controlled changes.
+
+Do not:
+- Push to remote repositories without approval.
+- Deploy without approval.
+- Delete existing functionality without justification.
+- Replace working modules unnecessarily.
+- Overwrite user data.
+- Make unrelated modifications.
+
+Use meaningful commits and issue references when a formal audit is underway.
+
+# 16. DEVELOPMENT WORKFLOW
+
+Build in controlled phases.
+
+### PHASE 0 — DISCOVERY & BASELINE
+- Inspect the actual workspace.
+- Identify existing files and application structure.
+- Verify available execution tools.
+- Verify backend/database availability.
+- Identify existing functionality.
+- Establish the actual starting state.
+- Do not assume files or infrastructure exist.
+
+### PHASE 1 — ARCHITECTURE
+- Establish frontend architecture.
+- Establish backend architecture.
+- Design PostgreSQL schema.
+- Define authentication.
+- Define RBAC.
+- Define API contracts.
+- Establish validation and error handling.
+
+### PHASE 2 — CORE OPERATIONS
+- Dashboard.
+- Patient management.
+- Seminar CRM.
+- Lead conversion.
+- EECP treatment.
+- Session management.
+- Appointment scheduling.
+
+### PHASE 3 — FINANCIAL OPERATIONS
+- Payments.
+- Verification.
+- Installments.
+- Receipts.
+- Refunds.
+- Bank/MFS providers.
+- Expenses.
+- Financial calculations.
+
+### PHASE 4 — ADMINISTRATION & REPORTING
+- User management.
+- Admin hierarchy.
+- Permissions.
+- Audit logs.
+- Reports.
+- Settings.
+- Backup management.
+
+### PHASE 5 — FUNCTIONAL & UI AUDIT
+- Test CRUD.
+- Test forms.
+- Test navigation.
+- Test filters.
+- Test responsive layouts.
+- Test complete business workflows.
+- Test permissions.
+
+### PHASE 6 — SECURITY AUDIT
+- Authentication.
+- Authorization.
+- Data privacy.
+- Injection prevention.
+- Sensitive data handling.
+- Audit integrity.
+- Session security.
+
+### PHASE 7 — PERFORMANCE, PRIVACY & PRODUCTION
+- Performance measurements.
+- Database optimization.
+- Error recovery.
+- Backup and restore tests.
+- Deployment readiness.
+- Monitoring.
+
+### PHASE 8 — FINAL VERIFICATION
+- Run all relevant tests.
+- Review unresolved issues.
+- Verify data integrity.
+- Verify release blockers.
+- Produce final acceptance results.
+
+Do not skip a phase silently.
+
+# 17. DOCUMENTATION MINIMIZATION POLICY
+
+Do not create unnecessary documentation.
+
+Documentation must be practical, concise, and directly related to building, operating, testing, securing, or maintaining the application.
+
+Avoid:
+- Duplicate documentation.
+- Separate documentation for every module without a real need.
+- Excessive README files.
+- Repeated implementation summaries.
+- Unnecessary planning reports.
+- Long explanations of obvious code.
+- Empty placeholder files.
+- Unnecessary Markdown/JSON files.
+- Unrequested progress reports.
+- Documentation that repeats information already present elsewhere.
+
+Before creating a new documentation file:
+1. Check whether an existing file can be updated.
+2. Check whether equivalent documentation already exists.
+3. Check whether the information can be appended to an existing document.
+4. Determine whether someone will actually use the document.
+
+Keep only useful documentation.
+
+Normally required:
+- Concise README with setup, environment, and run instructions.
+- Database setup/migration instructions when needed.
+- Deployment instructions.
+- Critical security and backup/recovery notes.
+
+The following audit files should only be created when conducting a formal V2.3 audit:
+
+/audit/AUDIT_TRACKER.md  
+/audit/AUDIT_ISSUES.md  
+/audit/AUDIT_CHANGELOG.md  
+/audit/AUDIT_TEST_RESULTS.md  
+/audit/REFERENCE_APPENDIX.md
+
+Do not create these files merely for ordinary development.
+
+# 18. GOOGLE AI STUDIO EXECUTION INSTRUCTIONS
+
+You are working inside Google AI Studio.
+
+Before development:
+- Inspect the actual workspace.
+- Inspect the actual project files.
+- Identify available tools and execution capabilities.
+- Determine whether terminal, backend, PostgreSQL, and deployment access are available.
+- Never assume an external service is connected.
+
+If a task fails:
+- Read the actual error.
+- Identify whether it is a source-code issue, environment issue, account permission issue, or external service issue.
+- Do not invent a successful result.
+- Do not repeatedly retry an external permission failure without new evidence.
+- Do not modify unrelated project settings.
+- Do not request excessive account permissions.
+
+If Build / Run fails with a permission error:
+- Preserve all existing files.
+- Do not delete or recreate the project.
+- Do not change the database architecture.
+- Do not introduce Firebase.
+- Identify the exact failing operation if logs are available.
+- Separate local build success from Google AI Studio execution success.
+- Explain any external permissions or infrastructure requirements.
+
+If a tool is unavailable, explain the limitation and continue with work that can safely be completed.
+
+# 19. FINAL ACCEPTANCE CRITERIA
+
+The ERP is not considered production-ready merely because the dashboard looks complete.
+
+Verify the following:
+
+### Functionality
+- All modules operate correctly.
+- CRUD operations work.
+- Search and filters work.
+- Forms validate correctly.
+- Business workflows work end-to-end.
+
+### Database
+- PostgreSQL schema is correct.
+- Migrations work.
+- Relationships are valid.
+- Data persists across restarts.
+- Financial and clinical data integrity is preserved.
+
+### EECP
+- Session counting is correct.
+- No duplicate completed session numbers.
+- Maximum 35 completed sessions.
+- Treatment completion requires 35 valid sessions.
+
+### Financial
+- Only verified payments affect collections.
+- Refund calculations are correct.
+- Duplicate TrxID validation works.
+- Receipts are accurate.
+- Financial reports reconcile.
+
+### Administration
+- RBAC is enforced server-side.
+- Main Admin protections work.
+- Unauthorized actions are blocked.
+- Audit logs preserve history.
+
+### Security
+- Sensitive information is protected.
+- Authentication is secure.
+- Authorization is enforced.
+- Inputs are validated.
+- Secrets are protected.
+
+### UI/UX
+- Responsive design works.
+- Navigation is consistent.
+- No broken controls.
+- Loading and error states are handled.
+- Accessibility is considered.
+
+### Reliability
+- Errors are handled.
+- Database transactions protect critical operations.
+- Backup and restore procedures are tested.
+- Deployment requirements are documented.
+
+### Release
+- All P0 issues resolved.
+- P1 issues reviewed.
+- Untested areas disclosed.
+- Human-required items identified.
+- Final GO / CONDITIONAL GO / NO-GO recommendation provided.
+
+# 20. FINAL OPERATING INSTRUCTION
+
+Build this system as a coherent, secure, maintainable healthcare ERP—not as a superficial visual demo.
+
+Prioritize:
+1. Correct business logic.
+2. Data integrity.
+3. Security.
+4. Financial accuracy.
+5. Clinical record accuracy.
+6. Reliable workflows.
+7. Usability.
+8. Performance.
+9. Maintainability.
+
+Do not fabricate data, test results, integrations, or permissions.
+
+Do not claim that an unfinished module is complete.
+
+Do not remove working functionality to simplify development.
+
+Do not create unnecessary files or documentation.
+
+Preserve existing project progress.
+
+Work systematically, test every important workflow, and clearly disclose anything that cannot be verified in the current environment.
+
+**The final objective is a reliable, production-oriented LID Heart Center Clinic ERP with PostgreSQL-backed data, secure administration, accurate EECP treatment tracking, manually verified financial operations, and auditable clinic management.**

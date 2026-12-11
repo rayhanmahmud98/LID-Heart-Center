@@ -1,0 +1,456 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { KeyRound, Lock, Plus, ShieldAlert, ShieldCheck, UserX, X } from 'lucide-react';
+import { apiFetch } from '../lib/api.ts';
+import { useAuth } from '../context/AuthContext.tsx';
+import { ROLE_LABELS } from '../shared/rbac.ts';
+import type { AccountStatus, AuditLog, PermissionKey, UserRecord, UserRole } from '../shared/types.ts';
+
+interface AdminPayload {
+  users: UserRecord[];
+  allPermissions: PermissionKey[];
+  roleDefaults: Record<UserRole, PermissionKey[]>;
+  recentUserActivity: AuditLog[];
+}
+
+const ASSIGNABLE_ROLES: UserRole[] = [
+  'SYSTEM_ADMIN',
+  'CLINIC_MANAGER',
+  'RECEPTIONIST',
+  'ACCOUNTANT',
+  'DOCTOR',
+  'EECP_OPERATOR',
+];
+
+export function AdminPage() {
+  const { user: currentUser } = useAuth();
+  const [data, setData] = useState<AdminPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [feedback, setFeedback] = useState('');
+
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [editingUser, setEditingUser] = useState<UserRecord | null>(null);
+  const [editRole, setEditRole] = useState<UserRole>('RECEPTIONIST');
+  const [editStatus, setEditStatus] = useState<AccountStatus>('Active');
+  const [editPerms, setEditPerms] = useState<PermissionKey[]>([]);
+  const [resetTarget, setResetTarget] = useState<UserRecord | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+
+  const [createForm, setCreateForm] = useState({
+    name: '',
+    email: '',
+    phone: '',
+    role: 'RECEPTIONIST' as UserRole,
+    password: '',
+  });
+
+  const load = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await apiFetch<AdminPayload>('/api/admin/users');
+      setData(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load administration hierarchy.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const handleCreateUser = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setFeedback('');
+    try {
+      const res = await apiFetch<{ user: UserRecord }>('/api/admin/users', {
+        method: 'POST',
+        body: JSON.stringify(createForm),
+      });
+      setShowCreateModal(false);
+      setCreateForm({ name: '', email: '', phone: '', role: 'RECEPTIONIST', password: '' });
+      setFeedback(`Created user ${res.user.name} (${ROLE_LABELS[res.user.role]}).`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create user.');
+    }
+  };
+
+  const openEditModal = (u: UserRecord) => {
+    setEditingUser(u);
+    setEditRole(u.role);
+    setEditStatus(u.status);
+    setEditPerms([...u.permissions]);
+  };
+
+  const handleSaveEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    setError('');
+    setFeedback('');
+    try {
+      await apiFetch(`/api/admin/users/${editingUser.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          role: editRole,
+          status: editStatus,
+          permissions: editPerms,
+        }),
+      });
+      setFeedback(`Updated access permissions for ${editingUser.name}.`);
+      setEditingUser(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Modification blocked.');
+    }
+  };
+
+  const handleDeactivate = async (u: UserRecord) => {
+    setError('');
+    setFeedback('');
+    try {
+      await apiFetch(`/api/admin/users/${u.id}`, { method: 'DELETE' });
+      setFeedback(`Deactivated user ${u.name}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Action blocked.');
+    }
+  };
+
+  const handleResetPassword = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    setError('');
+    try {
+      await apiFetch(`/api/admin/users/${resetTarget.id}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ newPassword }),
+      });
+      setFeedback(`Password reset completed for ${resetTarget.name}.`);
+      setResetTarget(null);
+      setNewPassword('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to reset password.');
+    }
+  };
+
+  const togglePerm = (perm: PermissionKey) => {
+    setEditPerms((prev) =>
+      prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm],
+    );
+  };
+
+  if (loading && !data) {
+    return <div className="p-8 text-sm text-slate-500">Loading administration &amp; RBAC hierarchy...</div>;
+  }
+
+  return (
+    <div className="space-y-6">
+      {error && (
+        <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-xl text-sm flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError('')} className="text-xs font-semibold underline shrink-0">Dismiss</button>
+        </div>
+      )}
+      {feedback && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl text-sm flex items-center justify-between gap-3">
+          <span>{feedback}</span>
+          <button type="button" onClick={() => setFeedback('')} className="text-xs font-semibold underline shrink-0">Dismiss</button>
+        </div>
+      )}
+
+      {/* Main Admin Protection Governance Banner */}
+      <div className="bg-slate-900 text-white rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1 max-w-2xl">
+          <div className="flex items-center gap-2 font-display text-sm font-bold">
+            <ShieldAlert className="w-4 h-4 text-[#DC2626]" aria-hidden="true" />
+            <span>Hierarchical Ownership Governance &amp; Protected Main Admin</span>
+          </div>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            The <strong>Main Admin (Clinic Owner)</strong> holds absolute protected authority. System Admins, Managers, and Staff cannot delete, deactivate, demote, or strip permissions from the Main Admin—enforced server-side and in PostgreSQL triggers.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowCreateModal(true)}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#DC2626] hover:bg-[#b91c1c] text-white rounded-lg text-xs font-semibold shrink-0"
+        >
+          <Plus className="w-4 h-4" aria-hidden="true" />
+          <span>Create ERP User</span>
+        </button>
+      </div>
+
+      {/* Users & RBAC Table */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200">
+          <h2 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-[#DC2626]" aria-hidden="true" />
+            <span>ERP User Accounts &amp; Role Hierarchy ({data?.users.length ?? 0})</span>
+          </h2>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+              <tr>
+                <th className="py-3 px-4 font-semibold">User</th>
+                <th className="py-3 px-4 font-semibold">Role</th>
+                <th className="py-3 px-4 font-semibold">Permissions</th>
+                <th className="py-3 px-4 font-semibold">Status</th>
+                <th className="py-3 px-4 font-semibold">Last Login</th>
+                <th className="py-3 px-4 font-semibold text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {(data?.users ?? []).map((u) => (
+                <tr key={u.id} className="hover:bg-slate-50/70">
+                  <td className="py-3 px-4">
+                    <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                      <span>{u.name}</span>
+                      {u.isMainAdmin && (
+                        <Lock className="w-3.5 h-3.5 text-[#DC2626]" aria-label="Protected Main Admin" />
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {u.userCode} · {u.email}
+                    </div>
+                  </td>
+                  <td className="py-3 px-4 font-semibold text-slate-800">
+                    {ROLE_LABELS[u.role]}
+                  </td>
+                  <td className="py-3 px-4 font-mono text-slate-600 tabular-nums">
+                    {u.permissions.length} / {data?.allPermissions.length ?? 0} granted
+                  </td>
+                  <td className="py-3 px-4">
+                    <span className={`font-semibold ${u.status === 'Active' ? 'text-emerald-700' : 'text-[#DC2626]'}`}>
+                      {u.status}
+                    </span>
+                  </td>
+                  <td className="py-3 px-4 font-mono text-[11px] text-slate-500">
+                    {u.lastLogin ? u.lastLogin.replace('T', ' ').slice(0, 16) : 'Never'}
+                  </td>
+                  <td className="py-3 px-4 text-right">
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(u)}
+                        className="px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 font-medium text-slate-700"
+                      >
+                        Permissions &amp; Role
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResetTarget(u);
+                          setNewPassword('');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 font-medium text-slate-700"
+                      >
+                        <KeyRound className="w-3 h-3" />
+                        <span>Reset PW</span>
+                      </button>
+                      {!u.isMainAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeactivate(u)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 border border-red-200 text-[#DC2626] rounded hover:bg-red-50 font-medium"
+                        >
+                          <UserX className="w-3 h-3" />
+                          <span>Deactivate</span>
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {(data?.users ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-slate-500">
+                    No ERP user accounts found.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Recent Admin & Security Activity */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5">
+        <h3 className="font-display text-sm font-bold text-slate-900 mb-3">
+          Recent Security &amp; Administration Activity
+        </h3>
+        <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto text-xs">
+          {(data?.recentUserActivity ?? []).slice(0, 15).map((log) => (
+            <div key={log.id} className="py-2 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="font-semibold text-slate-900 truncate">
+                  {log.action} · {log.userName} ({log.userRole})
+                </div>
+                <div className="text-slate-500 truncate">{log.description}</div>
+              </div>
+              <div className="text-right shrink-0">
+                <div className={`font-semibold ${log.success ? 'text-emerald-700' : 'text-[#DC2626]'}`}>
+                  {log.success ? 'Allowed' : 'Blocked'}
+                </div>
+                <div className="text-[11px] font-mono text-slate-400">{log.timestamp.slice(0, 16)}</div>
+              </div>
+            </div>
+          ))}
+          {(data?.recentUserActivity ?? []).length === 0 && (
+            <div className="py-6 text-center text-slate-500">
+              No recent security or administration events recorded.
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Create User Modal */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-xl p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-slate-900">Create ERP Account</h3>
+              <button type="button" onClick={() => setShowCreateModal(false)}><X className="w-4 h-4" /></button>
+            </div>
+            <form onSubmit={handleCreateUser} className="space-y-3">
+              <div>
+                <label className="block font-semibold mb-1">Full Name *</label>
+                <input type="text" required value={createForm.name} onChange={(e) => setCreateForm((f) => ({ ...f, name: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold mb-1">Email *</label>
+                  <input type="email" required value={createForm.email} onChange={(e) => setCreateForm((f) => ({ ...f, email: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Phone *</label>
+                  <input type="text" required value={createForm.phone} onChange={(e) => setCreateForm((f) => ({ ...f, phone: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Assigned Role *</label>
+                <select value={createForm.role} onChange={(e) => setCreateForm((f) => ({ ...f, role: e.target.value as UserRole }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white">
+                  {ASSIGNABLE_ROLES.filter((r) => r !== 'SYSTEM_ADMIN' || currentUser?.isMainAdmin).map((r) => (
+                    <option key={r} value={r}>{ROLE_LABELS[r]}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Initial Password (min 8 chars) *</label>
+                <input type="password" required minLength={8} value={createForm.password} onChange={(e) => setCreateForm((f) => ({ ...f, password: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setShowCreateModal(false)} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">Create User</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Role & Granular Permissions Modal */}
+      {editingUser && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full border border-slate-200 shadow-xl overflow-hidden max-h-[92vh] flex flex-col text-xs">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900">
+                  Manage Role &amp; Granular Permissions — {editingUser.name}
+                </h3>
+                <div className="text-slate-500">{editingUser.email} · {editingUser.isMainAdmin ? 'Protected Main Admin' : editingUser.userCode}</div>
+              </div>
+              <button type="button" onClick={() => setEditingUser(null)}><X className="w-5 h-5" /></button>
+            </div>
+
+            <form onSubmit={handleSaveEdit} className="p-5 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">Role</label>
+                  <select
+                    value={editRole}
+                    disabled={editingUser.isMainAdmin}
+                    onChange={(e) => {
+                      const nextR = e.target.value as UserRole;
+                      setEditRole(nextR);
+                      if (data?.roleDefaults[nextR]) {
+                        setEditPerms([...data.roleDefaults[nextR]]);
+                      }
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
+                  >
+                    {editingUser.isMainAdmin && <option value="MAIN_ADMIN">{ROLE_LABELS.MAIN_ADMIN}</option>}
+                    {ASSIGNABLE_ROLES.map((r) => (
+                      <option key={r} value={r}>{ROLE_LABELS[r]}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Account Status</label>
+                  <select
+                    value={editStatus}
+                    disabled={editingUser.isMainAdmin}
+                    onChange={(e) => setEditStatus(e.target.value as AccountStatus)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
+                  >
+                    <option value="Active">Active</option>
+                    <option value="Inactive">Inactive</option>
+                    <option value="Suspended">Suspended</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <div className="font-semibold text-slate-900 mb-2">Granular Permissions Matrix</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-64 overflow-y-auto p-3 border border-slate-200 rounded-xl bg-slate-50">
+                  {(data?.allPermissions ?? []).map((perm) => (
+                    <label key={perm} className="flex items-center gap-2 cursor-pointer text-[11px] font-mono text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={editPerms.includes(perm)}
+                        disabled={editingUser.isMainAdmin}
+                        onChange={() => togglePerm(perm)}
+                      />
+                      <span className="truncate">{perm}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEditingUser(null)} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">
+                  Save Permissions
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Password Reset Modal */}
+      {resetTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full border border-slate-200 shadow-xl p-5 space-y-4 text-xs">
+            <h3 className="font-display text-base font-bold text-slate-900">
+              Reset Password — {resetTarget.name}
+            </h3>
+            <form onSubmit={handleResetPassword} className="space-y-3">
+              <div>
+                <label className="block font-semibold mb-1">New Password (min 8 characters) *</label>
+                <input type="password" required minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setResetTarget(null)} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">Reset Password</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

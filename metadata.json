@@ -1,0 +1,6 @@
+{
+  "name": "LID Heart Center — Clinic ERP & Management System",
+  "description": "Complete Clinic ERP & EECP Therapy Management System for LID Heart Center, Nawab Sirajuddaula Road, Chattogram, Bangladesh.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
