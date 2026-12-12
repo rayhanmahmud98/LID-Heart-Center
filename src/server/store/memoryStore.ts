@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { buildDemoDataset, type ErpDataset, type StoredUserRecord } from '../seed/demoData.ts';
+import { computeSha256 } from '../crypto.ts';
+import { buildDemoDataset, buildInitialDataset, type ErpDataset, type StoredUserRecord } from '../seed/demoData.ts';
 import type {
   Appointment,
   AuditLog,
@@ -33,10 +34,16 @@ export class MemoryPreviewRepository implements IClinicRepository {
   private lockQueue: Promise<void> = Promise.resolve();
 
   constructor(initial?: ErpDataset) {
-    this.data = initial ?? buildDemoDataset();
+    this.data = initial ?? buildInitialDataset();
     if (this.data.backups.length > 0) {
       this.backupSnapshots.set(this.data.backups[0].id, clone(this.data));
     }
+  }
+
+  private effectiveEnvMode(): 'demo' | 'production' {
+    return process.env['ERP_ENV_MODE'] === 'production'
+      ? 'production'
+      : this.data.settings.environmentMode;
   }
 
   async getStorageStatus(): Promise<StorageStatus> {
@@ -44,9 +51,9 @@ export class MemoryPreviewRepository implements IClinicRepository {
       mode: 'memory-preview',
       postgresConfigured: false,
       postgresConnected: false,
-      environmentMode: this.data.settings.environmentMode,
+      environmentMode: this.effectiveEnvMode(),
       notice:
-        'Preview Sandbox Mode: PostgreSQL environment variables (SQL_HOST, SQL_USER, SQL_PASSWORD, SQL_DB_NAME) are not configured. Running in ephemeral server memory; data resets on server restart.',
+        'Preview Sandbox Mode: PostgreSQL environment variables (DATABASE_URL, PGHOST/PGUSER/..., or SQL_*) are not configured. Running in ephemeral server memory; data resets on server restart.',
     };
   }
 
@@ -74,9 +81,18 @@ export class MemoryPreviewRepository implements IClinicRepository {
 
   private createTx(state: ErpDataset): IClinicTx {
     return {
-      getSettings: async () => clone(state.settings),
+      getSettings: async () => {
+        const s = clone(state.settings);
+        if (process.env['ERP_ENV_MODE'] === 'production') {
+          s.environmentMode = 'production';
+        }
+        return s;
+      },
       updateSettings: async (next) => {
         state.settings = clone(next);
+        if (process.env['ERP_ENV_MODE'] === 'production') {
+          state.settings.environmentMode = 'production';
+        }
         return clone(state.settings);
       },
       isMainAdminClaimed: async () => state.mainAdminClaimed,
@@ -388,9 +404,16 @@ export class MemoryPreviewRepository implements IClinicRepository {
 
   async restoreBackupSnapshot(_snapshot: ErpDataset, backupId: string): Promise<void> {
     await this.withTransaction(async () => {
+      const backupMeta = this.data.backups.find((b) => b.id === backupId);
       const stored = this.backupSnapshots.get(backupId);
-      if (!stored) {
+      if (!backupMeta || !stored) {
         throw new Error('Backup snapshot payload not found for the selected backup ID.');
+      }
+      if (backupMeta.checksumSha256 !== 'demo-initial-checksum-verified') {
+        const actualChecksum = computeSha256(stored);
+        if (actualChecksum !== backupMeta.checksumSha256) {
+          throw new Error('Backup integrity check failed: SHA-256 checksum mismatch.');
+        }
       }
       const existingBackups = clone(this.data.backups);
       this.data = clone(stored);

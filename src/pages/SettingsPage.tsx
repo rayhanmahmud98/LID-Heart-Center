@@ -184,7 +184,7 @@ export function SettingsPage() {
             </p>
             {!isPg && (
               <p className="text-xs text-slate-700">
-                To connect persistent PostgreSQL, provide <code className="font-mono bg-white/80 px-1 rounded">SQL_HOST</code>, <code className="font-mono bg-white/80 px-1 rounded">SQL_USER</code>, <code className="font-mono bg-white/80 px-1 rounded">SQL_PASSWORD</code>, and <code className="font-mono bg-white/80 px-1 rounded">SQL_DB_NAME</code>, and apply <code className="font-mono bg-white/80 px-1 rounded">src/db/migrations/0001_initial_schema.sql</code>.
+                To connect persistent PostgreSQL, provide <code className="font-mono bg-white/80 px-1 rounded">DATABASE_URL</code> (or <code className="font-mono bg-white/80 px-1 rounded">PGHOST</code>, <code className="font-mono bg-white/80 px-1 rounded">PGDATABASE</code>, <code className="font-mono bg-white/80 px-1 rounded">PGUSER</code>, <code className="font-mono bg-white/80 px-1 rounded">PGPASSWORD</code>), and apply <code className="font-mono bg-white/80 px-1 rounded">src/db/migrations/0001_initial_schema.sql</code>.
               </p>
             )}
           </div>

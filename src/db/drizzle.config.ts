@@ -1,30 +1,34 @@
 import { defineConfig } from 'drizzle-kit';
 import * as dotenv from 'dotenv';
+import { resolvePostgresEnvConfig } from './pool.ts';
 
 dotenv.config();
 
-const sqlHost = process.env['SQL_HOST'];
-const sqlDbName = process.env['SQL_DB_NAME'];
-const user = process.env['SQL_ADMIN_USER'] ?? process.env['SQL_USER'];
-const password = process.env['SQL_ADMIN_PASSWORD'] ?? process.env['SQL_PASSWORD'];
+const resolved = resolvePostgresEnvConfig(process.env, true);
+if (!resolved.poolConfig) {
+  throw new Error(
+    'PostgreSQL credentials are not configured. Set DATABASE_URL or PGHOST/PGDATABASE/PGUSER/PGPASSWORD (or SQL_HOST/SQL_DB_NAME/SQL_USER/SQL_PASSWORD).',
+  );
+}
 
-if (!sqlHost) throw new Error('SQL_HOST must be set in environment variables.');
-if (!sqlDbName) throw new Error('SQL_DB_NAME must be set in environment variables.');
-if (!user) throw new Error('SQL_ADMIN_USER or SQL_USER must be set in environment variables.');
-if (!password) throw new Error('SQL_ADMIN_PASSWORD or SQL_PASSWORD must be set in environment variables.');
+const dbCredentials = resolved.poolConfig.connectionString
+  ? {
+      url: resolved.poolConfig.connectionString,
+    }
+  : {
+      host: String(resolved.poolConfig.host),
+      port: Number(resolved.poolConfig.port ?? 5432),
+      user: String(resolved.poolConfig.user),
+      password: String(resolved.poolConfig.password),
+      database: String(resolved.poolConfig.database),
+      ssl: resolved.sslEnabled,
+    };
 
 export default defineConfig({
   schema: './src/db/schema.ts',
   out: './src/db/migrations',
   dialect: 'postgresql',
   schemaFilter: ['public'],
-  dbCredentials: {
-    host: sqlHost,
-    port: process.env['SQL_PORT'] ? Number(process.env['SQL_PORT']) : 5432,
-    user,
-    password,
-    database: sqlDbName,
-    ssl: process.env['SQL_SSL'] === 'true',
-  },
+  dbCredentials,
   verbose: true,
 });

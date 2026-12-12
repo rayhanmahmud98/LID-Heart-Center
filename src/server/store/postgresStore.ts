@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { getPostgresPool } from '../../db/pool.ts';
-import { buildDemoDataset, type ErpDataset, type StoredUserRecord } from '../seed/demoData.ts';
+import { computeSha256 } from '../crypto.ts';
+import { buildInitialDataset, type ErpDataset, type StoredUserRecord } from '../seed/demoData.ts';
 import type {
   Appointment,
   AuditLog,
@@ -34,6 +35,7 @@ function toIso(val: unknown): string {
 export class PostgresRepository implements IClinicRepository {
   private pool: Pool;
   private initialized = false;
+  private initPromise: Promise<void> | null = null;
 
   constructor(pool?: Pool) {
     const resolved = pool ?? getPostgresPool();
@@ -45,21 +47,40 @@ export class PostgresRepository implements IClinicRepository {
 
   private async ensureInitialized(): Promise<void> {
     if (this.initialized) return;
-    const client = await this.pool.connect();
+    if (this.initPromise) {
+      return this.initPromise;
+    }
+
+    this.initPromise = (async () => {
+      const client = await this.pool.connect();
+      let locked = false;
+      try {
+        await client.query("SELECT pg_advisory_lock(hashtext('lid_erp_init'))");
+        locked = true;
+        const migrationPath = path.resolve(process.cwd(), 'src/db/migrations/0001_initial_schema.sql');
+        if (fs.existsSync(migrationPath)) {
+          const sql = fs.readFileSync(migrationPath, 'utf8');
+          await client.query(sql);
+        }
+        const { rows } = await client.query('SELECT COUNT(*)::int AS cnt FROM clinic_settings');
+        if (rows[0].cnt === 0) {
+          const initial = buildInitialDataset();
+          await this.seedDatasetWithClient(client, initial);
+        }
+        this.initialized = true;
+      } finally {
+        if (locked) {
+          await client.query("SELECT pg_advisory_unlock(hashtext('lid_erp_init'))").catch(() => {});
+        }
+        client.release();
+      }
+    })();
+
     try {
-      const migrationPath = path.resolve(process.cwd(), 'src/db/migrations/0001_initial_schema.sql');
-      if (fs.existsSync(migrationPath)) {
-        const sql = fs.readFileSync(migrationPath, 'utf8');
-        await client.query(sql);
-      }
-      const { rows } = await client.query('SELECT COUNT(*)::int AS cnt FROM clinic_settings');
-      if (rows[0].cnt === 0) {
-        const demo = buildDemoDataset();
-        await this.seedDatasetWithClient(client, demo);
-      }
-      this.initialized = true;
-    } finally {
-      client.release();
+      await this.initPromise;
+    } catch (err) {
+      this.initPromise = null;
+      throw err;
     }
   }
 
@@ -509,7 +530,10 @@ export class PostgresRepository implements IClinicRepository {
     try {
       await this.ensureInitialized();
       const res = await this.pool.query('SELECT environment_mode FROM clinic_settings LIMIT 1');
-      const envMode = res.rows[0]?.environment_mode === 'production' ? 'production' : 'demo';
+      const envMode =
+        process.env['ERP_ENV_MODE'] === 'production' || res.rows[0]?.environment_mode === 'production'
+          ? 'production'
+          : 'demo';
       return {
         mode: 'postgresql',
         postgresConfigured: true,
@@ -586,10 +610,13 @@ export class PostgresRepository implements IClinicRepository {
           enforceDuplicateTrxIdCheck: r.enforce_duplicate_trx_id_check,
           requireFollowUpReminderAlerts: r.require_follow_up_reminder_alerts,
           backupRetentionDays: r.backup_retention_days,
-          environmentMode: r.environment_mode,
+          environmentMode:
+            process.env['ERP_ENV_MODE'] === 'production' ? 'production' : r.environment_mode,
         };
       },
       updateSettings: async (next) => {
+        const enforcedMode =
+          process.env['ERP_ENV_MODE'] === 'production' ? 'production' : next.environmentMode;
         await client.query(
           `UPDATE clinic_settings SET
             clinic_name=$1, address=$2, phone=$3, email=$4, operating_hours_start=$5,
@@ -613,10 +640,10 @@ export class PostgresRepository implements IClinicRepository {
             next.enforceDuplicateTrxIdCheck,
             next.requireFollowUpReminderAlerts,
             next.backupRetentionDays,
-            next.environmentMode,
+            enforcedMode,
           ],
         );
-        return next;
+        return { ...next, environmentMode: enforcedMode };
       },
       isMainAdminClaimed: async () => {
         const { rows } = await client.query(
@@ -2138,7 +2165,477 @@ export class PostgresRepository implements IClinicRepository {
     });
   }
 
-  async restoreBackupSnapshot(): Promise<void> {
-    throw new Error('Automated PostgreSQL restore from JSON snapshot requires pg_restore maintenance mode.');
+  async restoreBackupSnapshot(_snapshot: ErpDataset, backupId: string): Promise<void> {
+    await this.ensureInitialized();
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('lid_erp_restore'))");
+
+      const { rows } = await client.query(
+        'SELECT id, checksum_sha256, snapshot_data FROM backups WHERE id = $1 FOR UPDATE',
+        [backupId],
+      );
+      if (!rows[0] || !rows[0].snapshot_data) {
+        throw new Error('Backup snapshot payload not found in database.');
+      }
+
+      const storedChecksum = String(rows[0].checksum_sha256);
+      const snapshot = rows[0].snapshot_data as ErpDataset;
+      if (storedChecksum !== 'demo-initial-checksum-verified') {
+        const computed = computeSha256(snapshot);
+        if (computed !== storedChecksum) {
+          throw new Error('Backup integrity check failed: SHA-256 checksum mismatch.');
+        }
+      }
+
+      // Clear mutable domain tables in FK-safe order (preserving immutable audit_logs and backups)
+      await client.query('DELETE FROM user_sessions');
+      await client.query('DELETE FROM installment_plans');
+      await client.query('DELETE FROM refunds');
+      await client.query('DELETE FROM payments');
+      await client.query('DELETE FROM expenses');
+      await client.query('DELETE FROM appointments');
+      await client.query('DELETE FROM eecp_sessions');
+      await client.query('DELETE FROM eecp_treatments');
+      await client.query('DELETE FROM seminar_lead_activities');
+      await client.query('DELETE FROM seminar_registrations');
+      await client.query('DELETE FROM seminars');
+      await client.query('DELETE FROM patients');
+      await client.query('DELETE FROM bank_providers');
+      await client.query('DELETE FROM mfs_providers');
+      await client.query('DELETE FROM eecp_machines');
+      await client.query('DELETE FROM staff_profiles');
+
+      const snapshotUserIds = (snapshot.users ?? []).map((u) => u.id);
+      await client.query(
+        'DELETE FROM users WHERE is_main_admin = FALSE AND NOT (id = ANY($1::text[]))',
+        [snapshotUserIds],
+      );
+
+      const s = snapshot.settings;
+      const enforcedMode =
+        process.env['ERP_ENV_MODE'] === 'production' ? 'production' : s.environmentMode;
+      await client.query(
+        `UPDATE clinic_settings SET
+          clinic_name=$1, address=$2, phone=$3, email=$4, operating_hours_start=$5,
+          operating_hours_end=$6, appointment_duration_minutes=$7, patient_id_prefix=$8,
+          receipt_prefix=$9, default_package_fee_paisa=$10, session_timeout_minutes=$11,
+          enforce_duplicate_trx_id_check=$12, require_follow_up_reminder_alerts=$13,
+          backup_retention_days=$14, environment_mode=$15, updated_at=NOW()
+          WHERE id = (SELECT id FROM clinic_settings ORDER BY id ASC LIMIT 1)`,
+        [
+          s.clinicName,
+          s.address,
+          s.phone,
+          s.email,
+          s.operatingHoursStart,
+          s.operatingHoursEnd,
+          s.appointmentDurationMinutes,
+          s.patientIdPrefix,
+          s.receiptPrefix,
+          s.defaultPackageFeePaisa,
+          s.sessionTimeoutMinutes,
+          s.enforceDuplicateTrxIdCheck,
+          s.requireFollowUpReminderAlerts,
+          s.backupRetentionDays,
+          enforcedMode,
+        ],
+      );
+
+      for (const u of snapshot.users ?? []) {
+        await client.query(
+          `INSERT INTO users (id, user_code, name, email, phone, password_hash, role, permissions, is_main_admin, status, last_login, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12)
+           ON CONFLICT (id) DO UPDATE SET
+             name=EXCLUDED.name, email=EXCLUDED.email, phone=EXCLUDED.phone,
+             password_hash=EXCLUDED.password_hash, permissions=EXCLUDED.permissions,
+             status=CASE WHEN users.is_main_admin THEN users.status ELSE EXCLUDED.status END,
+             role=CASE WHEN users.is_main_admin THEN users.role ELSE EXCLUDED.role END,
+             last_login=EXCLUDED.last_login, updated_at=NOW()`,
+          [
+            u.id,
+            u.userCode,
+            u.name,
+            u.email,
+            u.phone,
+            u.passwordHash,
+            u.role,
+            JSON.stringify(u.permissions),
+            u.isMainAdmin,
+            u.status,
+            u.lastLogin,
+            u.createdAt,
+          ],
+        );
+      }
+
+      for (const st of snapshot.staff ?? []) {
+        await client.query(
+          `INSERT INTO staff_profiles (id, staff_code, user_id, name, phone, email, department, designation, joining_date, employment_status, salary_paisa, notes, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+          [
+            st.id,
+            st.staffCode,
+            st.userId,
+            st.name,
+            st.phone,
+            st.email,
+            st.department,
+            st.designation,
+            st.joiningDate,
+            st.employmentStatus,
+            st.salaryPaisa ?? 0,
+            st.notes,
+            st.createdAt,
+          ],
+        );
+      }
+
+      for (const m of snapshot.machines ?? []) {
+        await client.query(
+          'INSERT INTO eecp_machines (id, code, name, room, status, notes) VALUES ($1,$2,$3,$4,$5,$6)',
+          [m.id, m.code, m.name, m.room, m.status, m.notes],
+        );
+      }
+
+      for (const sem of snapshot.seminars ?? []) {
+        await client.query(
+          `INSERT INTO seminars (id, seminar_code, title, date, time, venue, speaker, organizer, status, description, created_by, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+          [
+            sem.id,
+            sem.seminarCode,
+            sem.title,
+            sem.date,
+            sem.time,
+            sem.venue,
+            sem.speaker,
+            sem.organizer,
+            sem.status,
+            sem.description,
+            sem.createdBy,
+            sem.createdAt,
+          ],
+        );
+      }
+
+      for (const p of snapshot.patients ?? []) {
+        await client.query(
+          `INSERT INTO patients (id, patient_code, full_name, phone, date_of_birth, age, gender, address, area_thana, emergency_contact, registration_date, registration_source, referral_source, assigned_doctor_id, medical_history, existing_conditions, current_medications, allergies, clinical_notes, status, source_lead_id, created_at, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
+          [
+            p.id,
+            p.patientCode,
+            p.fullName,
+            p.phone,
+            p.dateOfBirth,
+            p.age,
+            p.gender,
+            p.address,
+            p.areaThana,
+            p.emergencyContact,
+            p.registrationDate,
+            p.registrationSource,
+            p.referralSource,
+            p.assignedDoctorId,
+            p.medicalHistory,
+            p.existingConditions,
+            p.currentMedications,
+            p.allergies,
+            p.clinicalNotes,
+            p.status,
+            p.sourceLeadId,
+            p.createdAt,
+            p.updatedAt,
+          ],
+        );
+      }
+
+      for (const r of snapshot.seminarRegistrations ?? []) {
+        await client.query(
+          `INSERT INTO seminar_registrations (id, registration_code, seminar_id, full_name, phone, age, gender, area_thana, reported_heart_condition, attendance_status, registration_source, lead_status, follow_up_date, follow_up_notes, assigned_staff_id, converted_patient_id, converted_at, converted_by, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+          [
+            r.id,
+            r.registrationCode,
+            r.seminarId,
+            r.fullName,
+            r.phone,
+            r.age,
+            r.gender,
+            r.areaThana,
+            r.reportedHeartCondition,
+            r.attendanceStatus,
+            r.registrationSource,
+            r.leadStatus,
+            r.followUpDate,
+            r.followUpNotes,
+            r.assignedStaffId,
+            r.convertedPatientId,
+            r.convertedAt,
+            r.convertedBy,
+            r.createdAt,
+          ],
+        );
+      }
+
+      for (const act of snapshot.leadActivities ?? []) {
+        await client.query(
+          `INSERT INTO seminar_lead_activities (id, registration_id, action, notes, staff_id, staff_name, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [act.id, act.registrationId, act.action, act.notes, act.staffId, act.staffName, act.createdAt],
+        );
+      }
+
+      for (const t of snapshot.treatments ?? []) {
+        await client.query(
+          `INSERT INTO eecp_treatments (id, treatment_code, patient_id, package_fee_paisa, discount_paisa, net_package_paisa, start_date, expected_completion_date, assigned_doctor_id, status, completed_sessions_count, total_sessions_target, completed_at, created_at, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+          [
+            t.id,
+            t.treatmentCode,
+            t.patientId,
+            t.packageFeePaisa,
+            t.discountPaisa,
+            t.netPackagePaisa,
+            t.startDate,
+            t.expectedCompletionDate,
+            t.assignedDoctorId,
+            t.status,
+            t.completedSessionsCount,
+            t.totalSessionsTarget,
+            t.completedAt,
+            t.createdAt,
+            t.updatedAt,
+          ],
+        );
+      }
+
+      for (const ses of snapshot.sessions ?? []) {
+        await client.query(
+          `INSERT INTO eecp_sessions (id, session_code, treatment_id, patient_id, session_number, session_date, start_time, end_time, machine_id, pre_bp, post_bp, pre_pulse, post_pulse, ds_ratio, operator_id, doctor_id, notes, status, appointment_id, created_at, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+          [
+            ses.id,
+            ses.sessionCode,
+            ses.treatmentId,
+            ses.patientId,
+            ses.sessionNumber,
+            ses.sessionDate,
+            ses.startTime,
+            ses.endTime,
+            ses.machineId,
+            ses.preBp,
+            ses.postBp,
+            ses.prePulse,
+            ses.postPulse,
+            ses.dsRatio,
+            ses.operatorId,
+            ses.doctorId,
+            ses.notes,
+            ses.status,
+            ses.appointmentId,
+            ses.createdAt,
+            ses.updatedAt,
+          ],
+        );
+      }
+
+      for (const a of snapshot.appointments ?? []) {
+        await client.query(
+          `INSERT INTO appointments (id, appointment_code, patient_id, treatment_id, machine_id, staff_id, doctor_id, appointment_date, start_time, end_time, duration_minutes, appointment_type, status, notes, created_at, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+          [
+            a.id,
+            a.appointmentCode,
+            a.patientId,
+            a.treatmentId,
+            a.machineId,
+            a.staffId,
+            a.doctorId,
+            a.appointmentDate,
+            a.startTime,
+            a.endTime,
+            a.durationMinutes,
+            a.appointmentType,
+            a.status,
+            a.notes,
+            a.createdAt,
+            a.updatedAt,
+          ],
+        );
+      }
+
+      for (const b of snapshot.bankProviders ?? []) {
+        await client.query(
+          `INSERT INTO bank_providers (id, bank_code, bank_name, account_name, masked_account_number, account_last4, branch, routing_number, account_type, status, notes, created_by, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+          [
+            b.id,
+            b.bankCode,
+            b.bankName,
+            b.accountName,
+            b.maskedAccountNumber,
+            b.accountLast4,
+            b.branch,
+            b.routingNumber,
+            b.accountType,
+            b.status,
+            b.notes,
+            b.createdBy,
+            b.createdAt,
+          ],
+        );
+      }
+
+      for (const m of snapshot.mfsProviders ?? []) {
+        await client.query(
+          `INSERT INTO mfs_providers (id, provider_code, provider_name, account_name, masked_account_number, account_last4, account_type, status, notes, created_by, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+          [
+            m.id,
+            m.providerCode,
+            m.providerName,
+            m.accountName,
+            m.maskedAccountNumber,
+            m.accountLast4,
+            m.accountType,
+            m.status,
+            m.notes,
+            m.createdBy,
+            m.createdAt,
+          ],
+        );
+      }
+
+      for (const pay of snapshot.payments ?? []) {
+        await client.query(
+          `INSERT INTO payments (id, payment_code, receipt_number, patient_id, treatment_id, payment_datetime, amount_paisa, payment_method, provider_type, provider_id, provider_snapshot, external_trx_id, masked_sender_account, previous_balance_paisa, remaining_balance_snapshot_paisa, received_by_id, received_by_name, verification_status, verified_by_id, verified_by_name, verified_at, rejection_reason, remarks, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
+          [
+            pay.id,
+            pay.paymentCode,
+            pay.receiptNumber,
+            pay.patientId,
+            pay.treatmentId,
+            pay.paymentDatetime,
+            pay.amountPaisa,
+            pay.paymentMethod,
+            pay.providerType,
+            pay.providerId,
+            pay.providerSnapshot ? JSON.stringify(pay.providerSnapshot) : null,
+            pay.externalTrxId,
+            pay.maskedSenderAccount,
+            pay.previousBalancePaisa,
+            pay.remainingBalanceSnapshotPaisa,
+            pay.receivedById,
+            pay.receivedByName,
+            pay.verificationStatus,
+            pay.verifiedById,
+            pay.verifiedByName,
+            pay.verifiedAt,
+            pay.rejectionReason,
+            pay.remarks,
+            pay.createdAt,
+          ],
+        );
+      }
+
+      for (const ins of snapshot.installments ?? []) {
+        await client.query(
+          `INSERT INTO installment_plans (id, treatment_id, patient_id, installment_number, due_date, amount_paisa, status, notes)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [ins.id, ins.treatmentId, ins.patientId, ins.installmentNumber, ins.dueDate, ins.amountPaisa, ins.status, ins.notes],
+        );
+      }
+
+      for (const ref of snapshot.refunds ?? []) {
+        await client.query(
+          `INSERT INTO refunds (id, refund_code, patient_id, treatment_id, payment_id, refund_date, amount_paisa, refund_method, reason, verification_status, verified_by_id, verified_by_name, verified_at, created_by_id, created_by_name, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+          [
+            ref.id,
+            ref.refundCode,
+            ref.patientId,
+            ref.treatmentId,
+            ref.paymentId,
+            ref.refundDate,
+            ref.amountPaisa,
+            ref.refundMethod,
+            ref.reason,
+            ref.verificationStatus,
+            ref.verifiedById,
+            ref.verifiedByName,
+            ref.verifiedAt,
+            ref.createdById,
+            ref.createdByName,
+            ref.createdAt,
+          ],
+        );
+      }
+
+      for (const exp of snapshot.expenses ?? []) {
+        await client.query(
+          `INSERT INTO expenses (id, expense_code, voucher_number, expense_date, category, description, amount_paisa, payment_method, paid_to, reference, recorded_by_id, recorded_by_name, approved_by_id, approved_by_name, approved_at, status, rejection_reason, notes, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+          [
+            exp.id,
+            exp.expenseCode,
+            exp.voucherNumber,
+            exp.expenseDate,
+            exp.category,
+            exp.description,
+            exp.amountPaisa,
+            exp.paymentMethod,
+            exp.paidTo,
+            exp.reference,
+            exp.recordedById,
+            exp.recordedByName,
+            exp.approvedById,
+            exp.approvedByName,
+            exp.approvedAt,
+            exp.status,
+            exp.rejectionReason,
+            exp.notes,
+            exp.createdAt,
+          ],
+        );
+      }
+
+      for (const aud of snapshot.auditLogs ?? []) {
+        await client.query(
+          `INSERT INTO audit_logs (id, audit_code, timestamp, user_id, user_name, user_role, action, module, record_type, record_id, description, previous_values, new_values, success, reason, ip_address)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            aud.id,
+            aud.auditCode,
+            aud.timestamp,
+            aud.userId,
+            aud.userName,
+            aud.userRole,
+            aud.action,
+            aud.module,
+            aud.recordType,
+            aud.recordId,
+            aud.description,
+            aud.previousValues ? JSON.stringify(aud.previousValues) : null,
+            aud.newValues ? JSON.stringify(aud.newValues) : null,
+            aud.success,
+            aud.reason,
+            aud.ipAddress,
+          ],
+        );
+      }
+
+      await client.query("UPDATE backups SET status = 'Restored' WHERE id = $1", [backupId]);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 }

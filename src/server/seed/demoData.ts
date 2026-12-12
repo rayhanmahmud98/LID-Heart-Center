@@ -74,8 +74,9 @@ export function buildDemoDataset(): ErpDataset {
 
   const envMainPass = process.env['MAIN_ADMIN_INITIAL_PASSWORD'];
   const mainAdminClaimed = Boolean(envMainPass && envMainPass.length >= 6);
-  // Placeholder hash only when unclaimed in demo preview; production requires claim or env var
-  const defaultHash = envMainPass ? hashPassword(envMainPass) : '';
+  // Only assign MAIN_ADMIN_INITIAL_PASSWORD to the owner account; never share owner password across demo staff
+  const mainAdminHash = envMainPass ? hashPassword(envMainPass) : '';
+  const demoStaffHash = '';
 
   const settings: ClinicSettings = {
     clinicName: 'LID Heart Center',
@@ -110,7 +111,7 @@ export function buildDemoDataset(): ErpDataset {
       permissions: [...ROLE_DEFAULT_PERMISSIONS.MAIN_ADMIN],
       isMainAdmin: true,
       status: 'Active',
-      passwordHash: defaultHash,
+      passwordHash: mainAdminHash,
       createdAt: `${thirtyFiveDaysAgo}T09:00:00+06:00`,
       lastLogin: `${today}T08:40:00+06:00`,
     },
@@ -124,7 +125,7 @@ export function buildDemoDataset(): ErpDataset {
       permissions: [...ROLE_DEFAULT_PERMISSIONS.SYSTEM_ADMIN],
       isMainAdmin: false,
       status: 'Active',
-      passwordHash: defaultHash,
+      passwordHash: demoStaffHash,
       createdAt: `${thirtyFiveDaysAgo}T09:15:00+06:00`,
       lastLogin: `${yesterday}T17:12:00+06:00`,
     },
@@ -138,7 +139,7 @@ export function buildDemoDataset(): ErpDataset {
       permissions: [...ROLE_DEFAULT_PERMISSIONS.CLINIC_MANAGER],
       isMainAdmin: false,
       status: 'Active',
-      passwordHash: defaultHash,
+      passwordHash: demoStaffHash,
       createdAt: `${thirtyFiveDaysAgo}T09:30:00+06:00`,
       lastLogin: `${today}T09:05:00+06:00`,
     },
@@ -152,7 +153,7 @@ export function buildDemoDataset(): ErpDataset {
       permissions: [...ROLE_DEFAULT_PERMISSIONS.RECEPTIONIST],
       isMainAdmin: false,
       status: 'Active',
-      passwordHash: defaultHash,
+      passwordHash: demoStaffHash,
       createdAt: `${thirtyFiveDaysAgo}T09:45:00+06:00`,
       lastLogin: `${today}T08:30:00+06:00`,
     },
@@ -166,7 +167,7 @@ export function buildDemoDataset(): ErpDataset {
       permissions: [...ROLE_DEFAULT_PERMISSIONS.ACCOUNTANT],
       isMainAdmin: false,
       status: 'Active',
-      passwordHash: defaultHash,
+      passwordHash: demoStaffHash,
       createdAt: `${thirtyFiveDaysAgo}T10:00:00+06:00`,
       lastLogin: `${today}T09:20:00+06:00`,
     },
@@ -180,7 +181,7 @@ export function buildDemoDataset(): ErpDataset {
       permissions: [...ROLE_DEFAULT_PERMISSIONS.DOCTOR],
       isMainAdmin: false,
       status: 'Active',
-      passwordHash: defaultHash,
+      passwordHash: demoStaffHash,
       createdAt: `${thirtyFiveDaysAgo}T10:15:00+06:00`,
       lastLogin: `${today}T10:00:00+06:00`,
     },
@@ -194,7 +195,7 @@ export function buildDemoDataset(): ErpDataset {
       permissions: [...ROLE_DEFAULT_PERMISSIONS.EECP_OPERATOR],
       isMainAdmin: false,
       status: 'Active',
-      passwordHash: defaultHash,
+      passwordHash: demoStaffHash,
       createdAt: `${thirtyFiveDaysAgo}T10:30:00+06:00`,
       lastLogin: `${today}T08:45:00+06:00`,
     },
@@ -1536,4 +1537,151 @@ export function buildDemoDataset(): ErpDataset {
     auditLogs,
     backups,
   };
+}
+
+export function buildProductionDataset(): ErpDataset {
+  const today = getDhakaTodayIso(0);
+  const nowIso = new Date().toISOString();
+  const envMainPass = process.env['MAIN_ADMIN_INITIAL_PASSWORD'];
+  const mainAdminClaimed = Boolean(envMainPass && envMainPass.length >= 8);
+
+  const settings: ClinicSettings = {
+    clinicName: 'LID Heart Center',
+    address: 'Nawab Sirajuddaula Road, Chattogram, Bangladesh',
+    phone: '+880 31-2854910',
+    email: 'info@lidheartcenter.com',
+    currency: 'BDT',
+    currencySymbol: '৳',
+    timezone: 'Asia/Dhaka',
+    operatingHoursStart: '08:30',
+    operatingHoursEnd: '21:00',
+    appointmentDurationMinutes: 60,
+    patientIdPrefix: 'LHC-P',
+    receiptPrefix: 'LHC-RCP',
+    defaultPackageFeePaisa: bdtToPaisa(95000),
+    maxSessionsPerPackage: 35,
+    sessionTimeoutMinutes: 480,
+    enforceDuplicateTrxIdCheck: true,
+    requireFollowUpReminderAlerts: true,
+    backupRetentionDays: 90,
+    environmentMode: 'production',
+  };
+
+  const users: StoredUserRecord[] = [
+    {
+      id: 'usr-main-1',
+      userCode: 'USR-001',
+      name: 'Dr. Mahmudul Hasan',
+      email: 'owner@lidheartcenter.com',
+      phone: '01711220001',
+      role: 'MAIN_ADMIN',
+      permissions: [...ROLE_DEFAULT_PERMISSIONS.MAIN_ADMIN],
+      isMainAdmin: true,
+      status: 'Active',
+      passwordHash: mainAdminClaimed && envMainPass ? hashPassword(envMainPass) : '',
+      createdAt: nowIso,
+      lastLogin: null,
+    },
+  ];
+
+  const staff: StaffProfile[] = [
+    {
+      id: 'stf-1',
+      staffCode: 'STF-001',
+      userId: 'usr-main-1',
+      name: 'Dr. Mahmudul Hasan',
+      phone: '01711220001',
+      email: 'owner@lidheartcenter.com',
+      department: 'Cardiology & Executive',
+      designation: 'Chief Consultant & Director',
+      joiningDate: today,
+      employmentStatus: 'Active',
+      salaryPaisa: 0,
+      notes: 'Clinic Main Admin & Director',
+      createdAt: nowIso,
+    },
+  ];
+
+  const machines: EecpMachine[] = [
+    {
+      id: 'mch-1',
+      code: 'EECP-01',
+      name: 'EECP Suite A (Lumenair-1)',
+      room: 'Therapy Room 201',
+      status: 'Available',
+      notes: 'Primary arterial counterpulsation unit',
+    },
+    {
+      id: 'mch-2',
+      code: 'EECP-02',
+      name: 'EECP Suite B (Lumenair-2)',
+      room: 'Therapy Room 202',
+      status: 'Available',
+      notes: 'Calibrated cuff manifold',
+    },
+    {
+      id: 'mch-3',
+      code: 'EECP-03',
+      name: 'EECP Suite C (CardioPulse-1)',
+      room: 'Therapy Room 203',
+      status: 'Available',
+      notes: 'Senior cardiac patient suite',
+    },
+    {
+      id: 'mch-4',
+      code: 'EECP-04',
+      name: 'EECP Suite D (CardioPulse-2)',
+      room: 'Therapy Room 204',
+      status: 'Available',
+      notes: 'Secondary counterpulsation suite',
+    },
+  ];
+
+  const auditLogs: AuditLog[] = [
+    {
+      id: 'aud-bootstrap-1',
+      auditCode: 'AUD-00001',
+      timestamp: nowIso,
+      userId: 'usr-main-1',
+      userName: 'Dr. Mahmudul Hasan',
+      userRole: 'MAIN_ADMIN',
+      action: 'SYSTEM_BOOTSTRAP',
+      module: 'System',
+      recordType: 'ClinicSettings',
+      recordId: 'clinic_settings',
+      description: 'Initialized clean production clinic database without demo patient or financial records.',
+      previousValues: null,
+      newValues: { environmentMode: 'production', mainAdminClaimed },
+      success: true,
+      reason: 'Production bootstrap',
+      ipAddress: '127.0.0.1',
+    },
+  ];
+
+  return {
+    settings,
+    mainAdminClaimed,
+    users,
+    staff,
+    machines,
+    seminars: [],
+    seminarRegistrations: [],
+    leadActivities: [],
+    patients: [],
+    treatments: [],
+    sessions: [],
+    appointments: [],
+    bankProviders: [],
+    mfsProviders: [],
+    payments: [],
+    installments: [],
+    refunds: [],
+    expenses: [],
+    auditLogs,
+    backups: [],
+  };
+}
+
+export function buildInitialDataset(): ErpDataset {
+  return process.env['ERP_ENV_MODE'] === 'production' ? buildProductionDataset() : buildDemoDataset();
 }

@@ -52,7 +52,13 @@ export const users = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [index('idx_users_role').on(table.role), index('idx_users_status').on(table.status)],
+  (table) => [
+    index('idx_users_role').on(table.role),
+    index('idx_users_status').on(table.status),
+    uniqueIndex('uq_single_main_admin')
+      .on(table.isMainAdmin)
+      .where(sql`${table.isMainAdmin} = TRUE`),
+  ],
 );
 
 export const userSessions = pgTable(
@@ -263,6 +269,9 @@ export const eecpSessions = pgTable(
   (table) => [
     index('idx_eecp_sessions_treatment').on(table.treatmentId),
     index('idx_eecp_sessions_date').on(table.sessionDate),
+    uniqueIndex('uq_eecp_completed_session_per_treatment')
+      .on(table.treatmentId, table.sessionNumber)
+      .where(sql`${table.status} = 'Completed'`),
   ],
 );
 

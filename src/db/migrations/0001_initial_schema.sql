@@ -400,4 +400,33 @@ CREATE TRIGGER trg_protect_main_admin
   BEFORE UPDATE OR DELETE ON users
   FOR EACH ROW EXECUTE FUNCTION protect_main_admin_account();
 
+-- Enforce single Main Admin record and sync query performance indexes with src/db/schema.ts
+CREATE UNIQUE INDEX IF NOT EXISTS uq_single_main_admin
+  ON users (is_main_admin)
+  WHERE is_main_admin = TRUE;
+
+CREATE INDEX IF NOT EXISTS idx_users_role ON users (role);
+CREATE INDEX IF NOT EXISTS idx_users_status ON users (status);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions (user_id);
+CREATE INDEX IF NOT EXISTS idx_staff_department ON staff_profiles (department);
+CREATE INDEX IF NOT EXISTS idx_seminars_date ON seminars (date);
+CREATE INDEX IF NOT EXISTS idx_patients_phone ON patients (phone);
+CREATE INDEX IF NOT EXISTS idx_patients_name ON patients (full_name);
+CREATE INDEX IF NOT EXISTS idx_patients_status ON patients (status);
+CREATE INDEX IF NOT EXISTS idx_seminar_reg_seminar ON seminar_registrations (seminar_id);
+CREATE INDEX IF NOT EXISTS idx_seminar_reg_lead_status ON seminar_registrations (lead_status);
+CREATE INDEX IF NOT EXISTS idx_seminar_reg_phone ON seminar_registrations (phone);
+CREATE INDEX IF NOT EXISTS idx_treatments_patient ON eecp_treatments (patient_id);
+CREATE INDEX IF NOT EXISTS idx_eecp_sessions_treatment ON eecp_sessions (treatment_id);
+CREATE INDEX IF NOT EXISTS idx_eecp_sessions_date ON eecp_sessions (session_date);
+CREATE INDEX IF NOT EXISTS idx_appointments_date ON appointments (appointment_date);
+CREATE INDEX IF NOT EXISTS idx_appointments_machine_date ON appointments (machine_id, appointment_date);
+CREATE INDEX IF NOT EXISTS idx_payments_patient ON payments (patient_id);
+CREATE INDEX IF NOT EXISTS idx_payments_status ON payments (verification_status);
+CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses (expense_date);
+CREATE INDEX IF NOT EXISTS idx_expenses_status ON expenses (status);
+CREATE INDEX IF NOT EXISTS idx_audit_module ON audit_logs (module);
+CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs (timestamp);
+CREATE INDEX IF NOT EXISTS idx_audit_record ON audit_logs (record_id);
+
 COMMIT;

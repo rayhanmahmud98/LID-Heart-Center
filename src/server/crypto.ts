@@ -32,10 +32,20 @@ export function hashSessionToken(token: string): string {
 let cachedEphemeralSecret: string | null = null;
 let warnedMissingSecret = false;
 export function getSessionSecret(): string {
-  if (process.env['SESSION_SECRET'] && process.env['SESSION_SECRET'].length >= 16) {
-    return process.env['SESSION_SECRET'];
+  const configured = process.env['SESSION_SECRET'];
+  const isProd =
+    process.env['NODE_ENV'] === 'production' || process.env['ERP_ENV_MODE'] === 'production';
+
+  if (configured && configured.length >= 16) {
+    if (isProd && configured.length < 32 && !warnedMissingSecret) {
+      warnedMissingSecret = true;
+      console.warn(
+        'SECURITY WARNING: SESSION_SECRET should be at least 32 characters in production.',
+      );
+    }
+    return configured;
   }
-  if (!warnedMissingSecret && process.env['NODE_ENV'] === 'production') {
+  if (!warnedMissingSecret && isProd) {
     warnedMissingSecret = true;
     console.warn(
       'SECURITY WARNING: SESSION_SECRET is missing or shorter than 16 chars in production; using an ephemeral process secret.',
@@ -58,6 +68,27 @@ export function maskAccountNumber(rawAccount: string): { masked: string; last4: 
   return { masked: `${prefix}${maskedBody}${last4}`, last4 };
 }
 
+function canonicalizeForJson(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : canonicalizeForJson(item)));
+  }
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    const v = (value as Record<string, unknown>)[key];
+    if (v !== undefined) {
+      sorted[key] = canonicalizeForJson(v);
+    }
+  }
+  return sorted;
+}
+
 export function computeSha256(payload: unknown): string {
-  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+  const canonicalJson = JSON.stringify(canonicalizeForJson(payload));
+  return crypto.createHash('sha256').update(canonicalJson).digest('hex');
 }

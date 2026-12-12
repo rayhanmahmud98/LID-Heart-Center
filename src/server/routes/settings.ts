@@ -12,6 +12,7 @@ import {
 import { getRepository } from '../store/index.ts';
 import { getDhakaYear, nextSequenceFromCodes } from '../../shared/date.ts';
 import { bdtToPaisa } from '../../shared/money.ts';
+import { hasPermission } from '../../shared/rbac.ts';
 
 const router = Router();
 
@@ -36,12 +37,16 @@ const confirmSchema = z.object({
   confirmPhrase: z.string().min(1),
 });
 
-router.get('/', requireAuth, async (_req, res) => {
+router.get('/', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const repo = getRepository();
+    const canManageBackups = hasPermission(req.authUser!, 'backup.manage');
     const storageStatus = await repo.getStorageStatus();
     const data = await repo.withTransaction(async (tx) => {
-      const [settings, backups] = await Promise.all([tx.getSettings(), tx.listBackups()]);
+      const [settings, backups] = await Promise.all([
+        tx.getSettings(),
+        canManageBackups ? tx.listBackups() : Promise.resolve([]),
+      ]);
       return { settings, backups, storageStatus };
     });
     res.json(data);

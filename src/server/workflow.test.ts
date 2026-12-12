@@ -1,8 +1,16 @@
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { Pool, PoolClient } from 'pg';
 import { createApiApp } from './app.ts';
+import { computeSha256, verifyPassword } from './crypto.ts';
+import { resolvePostgresEnvConfig } from '../db/pool.ts';
+import { buildDemoDataset, buildProductionDataset } from './seed/demoData.ts';
+import { setRepositoryForTesting } from './store/index.ts';
 import { MemoryPreviewRepository } from './store/memoryStore.ts';
+import { PostgresRepository } from './store/postgresStore.ts';
 import { bdtToPaisa, calculateRemainingBalancePaisa } from '../shared/money.ts';
 import { countCompletedProgress, validateSessionStateTransition, validateTreatmentCompletion } from '../shared/eecpRules.ts';
 import { validateAppointmentSlot } from '../shared/scheduling.ts';
@@ -456,9 +464,290 @@ test('HTTP API workflows enforce RBAC, Main Admin guard, EECP integrity, payment
       mainToken,
     );
     assert.equal(goodReset.status, 200);
+
+    // 10. Non-backup role does not receive backup history on GET /api/settings, while Main Admin does
+    const settingsRec = await api('/api/settings', {}, recToken);
+    assert.equal(settingsRec.status, 200);
+    assert.deepEqual(settingsRec.data.backups, []);
+
+    const settingsMain = await api('/api/settings', {}, mainToken);
+    assert.equal(settingsMain.status, 200);
+    assert.ok(settingsMain.data.backups.length >= 1);
+
+    // 11. Manual backup snapshot create & verified restore round-trip
+    const bkpAfterReset = await api('/api/settings/backups', { method: 'POST' }, mainToken);
+    assert.equal(bkpAfterReset.status, 201);
+    const createdBackupId = bkpAfterReset.data.backup.id as string;
+
+    const patUpdate = await api(
+      '/api/patients/pat-1',
+      { method: 'PATCH', body: JSON.stringify({ clinicalNotes: 'TEMPORARY_BEFORE_RESTORE' }) },
+      mainToken,
+    );
+    assert.equal(patUpdate.status, 200);
+
+    const restored = await api(
+      `/api/settings/backups/${createdBackupId}/restore`,
+      { method: 'POST', body: JSON.stringify({ confirmPhrase: 'CONFIRM RESTORE' }) },
+      mainToken,
+    );
+    assert.equal(restored.status, 200);
+
+    const patAfterRestore = await api('/api/patients/pat-1/profile', {}, mainToken);
+    assert.equal(patAfterRestore.status, 200);
+    assert.notEqual(patAfterRestore.data.patient.clinicalNotes, 'TEMPORARY_BEFORE_RESTORE');
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve())),
     );
   }
+});
+
+test('PostgreSQL Drizzle schema and SQL migration define exact 20 tables, triggers, and matching indexes', () => {
+  const schemaText = fs.readFileSync(path.resolve(process.cwd(), 'src/db/schema.ts'), 'utf8');
+  const migrationText = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/db/migrations/0001_initial_schema.sql'),
+    'utf8',
+  );
+
+  const schemaTables = Array.from(schemaText.matchAll(/pgTable\(\s*'([^']+)'/g)).map((m) => m[1]);
+  const sqlTables = Array.from(
+    migrationText.matchAll(/CREATE TABLE IF NOT EXISTS\s+([a-z_]+)/g),
+  ).map((m) => m[1]);
+
+  assert.equal(schemaTables.length, 20);
+  assert.equal(sqlTables.length, 20);
+  assert.deepEqual(schemaTables, sqlTables);
+
+  const schemaIndexes = Array.from(
+    schemaText.matchAll(/(?:uniqueIndex|index)\(\s*'([^']+)'/g),
+  ).map((m) => m[1]);
+  const sqlIndexes = Array.from(
+    migrationText.matchAll(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS\s+([a-z_]+)/g),
+  ).map((m) => m[1]);
+
+  for (const idxName of schemaIndexes) {
+    assert.ok(sqlIndexes.includes(idxName), `SQL migration missing index ${idxName}`);
+  }
+  for (const idxName of sqlIndexes) {
+    assert.ok(schemaIndexes.includes(idxName), `Drizzle schema missing index ${idxName}`);
+  }
+
+  assert.match(migrationText, /CREATE TRIGGER trg_audit_logs_immutable/);
+  assert.match(migrationText, /CREATE TRIGGER trg_protect_main_admin/);
+  assert.match(migrationText, /uq_single_main_admin/);
+  assert.match(migrationText, /uq_eecp_completed_session_per_treatment/);
+  assert.match(migrationText, /uq_payments_provider_trx_id/);
+});
+
+test('PostgreSQL env resolution supports DATABASE_URL, PG* variables, and SQL_* fallback', () => {
+  const fromUrl = resolvePostgresEnvConfig({
+    DATABASE_URL: 'postgresql://erp_user:secret@db.host:5432/lid_db?sslmode=require',
+  });
+  assert.equal(fromUrl.source, 'DATABASE_URL');
+  assert.equal(fromUrl.sslEnabled, true);
+
+  const fromPg = resolvePostgresEnvConfig({
+    PGHOST: '10.0.0.5',
+    PGPORT: '5433',
+    PGDATABASE: 'lid_heart',
+    PGUSER: 'lid_app',
+    PGPASSWORD: 'pw',
+    PGSSLMODE: 'disable',
+  });
+  assert.equal(fromPg.source, 'PG*');
+  assert.equal(fromPg.poolConfig?.port, 5433);
+  assert.equal(fromPg.sslEnabled, false);
+
+  const fromSql = resolvePostgresEnvConfig({
+    SQL_HOST: '127.0.0.1',
+    SQL_DB_NAME: 'lid_sql',
+    SQL_USER: 'postgres',
+    SQL_PASSWORD: 'pw',
+    SQL_SSL: 'true',
+  });
+  assert.equal(fromSql.source, 'SQL_*');
+  assert.equal(fromSql.sslEnabled, true);
+
+  const none = resolvePostgresEnvConfig({});
+  assert.equal(none.source, 'none');
+  assert.equal(none.poolConfig, null);
+});
+
+test('Production seeding excludes demo patients/payments and isolates MAIN_ADMIN_INITIAL_PASSWORD', async () => {
+  const prevMainPw = process.env['MAIN_ADMIN_INITIAL_PASSWORD'];
+  const prevMode = process.env['ERP_ENV_MODE'];
+
+  try {
+    process.env['MAIN_ADMIN_INITIAL_PASSWORD'] = 'OwnerSecret#2026';
+    const demo = buildDemoDataset();
+    const demoMain = demo.users.find((u) => u.isMainAdmin)!;
+    const demoSys = demo.users.find((u) => u.role === 'SYSTEM_ADMIN')!;
+    assert.ok(verifyPassword('OwnerSecret#2026', demoMain.passwordHash));
+    assert.equal(demoSys.passwordHash, '');
+
+    process.env['ERP_ENV_MODE'] = 'production';
+    const prod = buildProductionDataset();
+    assert.equal(prod.settings.environmentMode, 'production');
+    assert.equal(prod.users.length, 1);
+    assert.equal(prod.users[0].isMainAdmin, true);
+    assert.equal(prod.patients.length, 0);
+    assert.equal(prod.payments.length, 0);
+    assert.equal(prod.expenses.length, 0);
+    assert.equal(prod.backups.length, 0);
+
+    // Verify HTTP guards enforce production mode when ERP_ENV_MODE=production
+    const prodRepo = new MemoryPreviewRepository(prod);
+    setRepositoryForTesting(prodRepo);
+    const app = createApiApp({ disableRateLimit: true });
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const addr = server.address();
+      assert.ok(addr && typeof addr === 'object');
+      const base = `http://127.0.0.1:${addr.port}`;
+
+      const demoRes = await fetch(`${base}/api/auth/demo-login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: 'usr-main-1' }),
+      });
+      assert.equal(demoRes.status, 403);
+
+      const loginRes = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'owner@lidheartcenter.com', password: 'OwnerSecret#2026' }),
+      });
+      assert.equal(loginRes.status, 200);
+      const loginData = (await loginRes.json()) as { token: string };
+
+      const resetRes = await fetch(`${base}/api/settings/reset-demo`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${loginData.token}`,
+        },
+        body: JSON.stringify({ confirmPhrase: 'RESET DEMO' }),
+      });
+      assert.equal(resetRes.status, 403);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      );
+      setRepositoryForTesting(null);
+    }
+  } finally {
+    if (prevMainPw === undefined) delete process.env['MAIN_ADMIN_INITIAL_PASSWORD'];
+    else process.env['MAIN_ADMIN_INITIAL_PASSWORD'] = prevMainPw;
+    if (prevMode === undefined) delete process.env['ERP_ENV_MODE'];
+    else process.env['ERP_ENV_MODE'] = prevMode;
+  }
+});
+
+test('Canonical SHA-256 is invariant across PostgreSQL JSONB key reordering', () => {
+  const original = { b: 2, a: 1, nested: { z: 'last', a: 'first' } };
+  const reorderedByJsonb = { nested: { a: 'first', z: 'last' }, a: 1, b: 2 };
+  assert.equal(computeSha256(original), computeSha256(reorderedByJsonb));
+});
+
+test('PostgresRepository SQL layer acquires init/appointment locks, rolls back on error, and rejects tampered backups (mock pool)', async () => {
+  const executedQueries: string[] = [];
+  const demo = buildDemoDataset();
+  const validSnapshot = { ...demo };
+  const validChecksum = computeSha256(validSnapshot);
+  let throwOnSelectUsers = false;
+
+  const mockClient = {
+    query: async (sql: string) => {
+      executedQueries.push(sql.trim());
+      if (sql.includes('SELECT COUNT(*)::int AS cnt FROM clinic_settings')) {
+        return { rows: [{ cnt: 1 }] };
+      }
+      if (sql.includes('SELECT environment_mode FROM clinic_settings')) {
+        return { rows: [{ environment_mode: 'demo' }] };
+      }
+      if (sql.includes('SELECT id, checksum_sha256, snapshot_data FROM backups')) {
+        return {
+          rows: [
+            {
+              id: 'bkp-valid',
+              checksum_sha256: validChecksum,
+              snapshot_data: validSnapshot,
+            },
+          ],
+        };
+      }
+      if (sql.includes('FROM users') && throwOnSelectUsers) {
+        throw new Error('Simulated DB error');
+      }
+      return { rows: [] };
+    },
+    release: () => {},
+  } as unknown as PoolClient;
+
+  const mockPool = {
+    connect: async () => mockClient,
+    query: mockClient.query,
+  } as unknown as Pool;
+
+  const pgRepo = new PostgresRepository(mockPool);
+  await pgRepo.withTransaction(async (tx) => {
+    await tx.acquireAppointmentDateLock('2026-12-12');
+  });
+
+  assert.ok(executedQueries.some((q) => q.includes("pg_advisory_lock(hashtext('lid_erp_init'))")));
+  assert.ok(executedQueries.some((q) => q.includes("pg_advisory_unlock(hashtext('lid_erp_init'))")));
+  assert.ok(executedQueries.some((q) => q.includes("pg_advisory_xact_lock(hashtext('apt:' || $1))")));
+  assert.ok(executedQueries.includes('COMMIT'));
+
+  // Verify transaction rollback on error
+  executedQueries.length = 0;
+  throwOnSelectUsers = true;
+  await assert.rejects(
+    async () => {
+      await pgRepo.withTransaction(async (tx) => tx.listUsers());
+    },
+    /Simulated DB error/,
+  );
+  assert.ok(executedQueries.includes('ROLLBACK'));
+  throwOnSelectUsers = false;
+
+  // Verify restoreBackupSnapshot preserves immutable audit_logs and runs advisory lock
+  executedQueries.length = 0;
+  await pgRepo.restoreBackupSnapshot(validSnapshot, 'bkp-valid');
+  assert.ok(executedQueries.some((q) => q.includes("pg_advisory_xact_lock(hashtext('lid_erp_restore'))")));
+  assert.ok(executedQueries.every((q) => !/^DELETE FROM audit_logs/i.test(q)));
+  assert.ok(executedQueries.some((q) => /DELETE FROM users WHERE is_main_admin = FALSE/.test(q)));
+  assert.ok(executedQueries.some((q) => q.includes('ON CONFLICT (id) DO NOTHING')));
+  assert.ok(executedQueries.includes("UPDATE backups SET status = 'Restored' WHERE id = $1"));
+
+  // Verify tampered snapshot triggers checksum failure before touching tables
+  const badPool = {
+    connect: async () => ({
+      query: async (sql: string) => {
+        if (sql.includes('SELECT COUNT(*)::int AS cnt FROM clinic_settings')) {
+          return { rows: [{ cnt: 1 }] };
+        }
+        if (sql.includes('SELECT id, checksum_sha256, snapshot_data FROM backups')) {
+          return {
+            rows: [
+              {
+                id: 'bkp-bad',
+                checksum_sha256: '0000deadbeef',
+                snapshot_data: validSnapshot,
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      },
+      release: () => {},
+    }),
+  } as unknown as Pool;
+  const badPgRepo = new PostgresRepository(badPool);
+  await assert.rejects(
+    async () => badPgRepo.restoreBackupSnapshot(validSnapshot, 'bkp-bad'),
+    /SHA-256 checksum mismatch/,
+  );
 });
