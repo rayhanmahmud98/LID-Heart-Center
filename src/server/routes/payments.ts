@@ -208,7 +208,7 @@ router.post('/', requireAuth, requirePermission('payments.create', 'Payments'), 
       });
 
       const autoConfirmCash =
-        isCash && Boolean(parsed.data.confirmCashImmediately) && hasPermission(actor, 'payments.create');
+        isCash && Boolean(parsed.data.confirmCashImmediately) && hasPermission(actor, 'payments.verify');
 
       const verificationStatus = autoConfirmCash ? 'Verified' : 'Pending Verification';
       const remainingAfter = autoConfirmCash

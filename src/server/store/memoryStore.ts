@@ -168,6 +168,9 @@ export class MemoryPreviewRepository implements IClinicRepository {
         state.leadActivities.unshift(clone(act));
       },
 
+      acquirePatientPhoneLock: async () => {
+        // MemoryPreviewRepository serializes transactions sequentially via lockQueue.
+      },
       listPatients: async () => clone(state.patients),
       findPatientById: async (id) => clone(state.patients.find((p) => p.id === id) ?? null),
       insertPatient: async (p) => {
@@ -229,6 +232,11 @@ export class MemoryPreviewRepository implements IClinicRepository {
         if (idx === -1) throw new Error('Bank provider not found.');
         state.bankProviders[idx] = clone(b);
       },
+      deleteBankProvider: async (id) => {
+        const idx = state.bankProviders.findIndex((x) => x.id === id);
+        if (idx === -1) throw new Error('Bank provider not found.');
+        state.bankProviders.splice(idx, 1);
+      },
 
       listMfsProviders: async () => clone(state.mfsProviders),
       findMfsProviderById: async (id) => clone(state.mfsProviders.find((m) => m.id === id) ?? null),
@@ -239,6 +247,11 @@ export class MemoryPreviewRepository implements IClinicRepository {
         const idx = state.mfsProviders.findIndex((x) => x.id === m.id);
         if (idx === -1) throw new Error('MFS provider not found.');
         state.mfsProviders[idx] = clone(m);
+      },
+      deleteMfsProvider: async (id) => {
+        const idx = state.mfsProviders.findIndex((x) => x.id === id);
+        if (idx === -1) throw new Error('MFS provider not found.');
+        state.mfsProviders.splice(idx, 1);
       },
 
       listPayments: async () => clone(state.payments),

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Building2, Edit3, Plus, Smartphone, X } from 'lucide-react';
+import { Building2, Edit3, Plus, Smartphone, Trash2, X } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import type { BankProvider, MfsProvider, ProviderStatus } from '../shared/types.ts';
@@ -7,6 +7,8 @@ import type { BankProvider, MfsProvider, ProviderStatus } from '../shared/types.
 interface ProvidersPayload {
   banks: BankProvider[];
   mfs: MfsProvider[];
+  referencedBankIds: string[];
+  referencedMfsIds: string[];
 }
 
 export function ProvidersPage() {
@@ -14,6 +16,7 @@ export function ProvidersPage() {
   const [data, setData] = useState<ProvidersPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [feedback, setFeedback] = useState('');
 
   const [showBankModal, setShowBankModal] = useState(false);
@@ -60,6 +63,7 @@ export function ProvidersPage() {
 
   const openAddBankModal = () => {
     setEditingBank(null);
+    setModalError('');
     setBankForm({
       bankName: '',
       accountName: 'LID Heart Center',
@@ -75,6 +79,7 @@ export function ProvidersPage() {
 
   const openEditBankModal = (b: BankProvider) => {
     setEditingBank(b);
+    setModalError('');
     setBankForm({
       bankName: b.bankName,
       accountName: b.accountName,
@@ -90,6 +95,7 @@ export function ProvidersPage() {
 
   const openAddMfsModal = () => {
     setEditingMfs(null);
+    setModalError('');
     setMfsForm({
       providerName: '',
       accountName: 'LID Heart Center',
@@ -103,6 +109,7 @@ export function ProvidersPage() {
 
   const openEditMfsModal = (m: MfsProvider) => {
     setEditingMfs(m);
+    setModalError('');
     setMfsForm({
       providerName: m.providerName,
       accountName: m.accountName,
@@ -116,7 +123,7 @@ export function ProvidersPage() {
 
   const handleAddBank = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     try {
       if (editingBank) {
         const { accountNumber, ...rest } = bankForm;
@@ -138,13 +145,13 @@ export function ProvidersPage() {
       setBankForm({ ...bankForm, bankName: '', accountNumber: '', routingNumber: '', notes: '' });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save bank provider.');
+      setModalError(err instanceof Error ? err.message : 'Unable to save bank provider.');
     }
   };
 
   const handleAddMfs = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     try {
       if (editingMfs) {
         const { accountNumber, ...rest } = mfsForm;
@@ -166,7 +173,7 @@ export function ProvidersPage() {
       setMfsForm({ ...mfsForm, providerName: '', accountNumber: '', notes: '' });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save MFS provider.');
+      setModalError(err instanceof Error ? err.message : 'Unable to save MFS provider.');
     }
   };
 
@@ -197,6 +204,28 @@ export function ProvidersPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update MFS provider.');
+    }
+  };
+
+  const handleDeleteBank = async (b: BankProvider) => {
+    setError('');
+    try {
+      await apiFetch(`/api/providers/banks/${b.id}`, { method: 'DELETE' });
+      setFeedback(`Deleted unused bank provider ${b.bankName}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete bank provider.');
+    }
+  };
+
+  const handleDeleteMfs = async (m: MfsProvider) => {
+    setError('');
+    try {
+      await apiFetch(`/api/providers/mfs/${m.id}`, { method: 'DELETE' });
+      setFeedback(`Deleted unused MFS provider ${m.providerName}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete MFS provider.');
     }
   };
 
@@ -291,6 +320,16 @@ export function ProvidersPage() {
                         >
                           {b.status === 'Active' ? 'Deactivate' : 'Activate'}
                         </button>
+                        {!(data?.referencedBankIds ?? []).includes(b.id) && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteBank(b)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 border border-red-200 text-[#DC2626] rounded-md hover:bg-red-50 font-medium"
+                          >
+                            <Trash2 className="w-3 h-3" aria-hidden="true" />
+                            <span>Delete</span>
+                          </button>
+                        )}
                       </div>
                     )}
                   </td>
@@ -371,6 +410,16 @@ export function ProvidersPage() {
                         >
                           {m.status === 'Active' ? 'Deactivate' : 'Activate'}
                         </button>
+                        {!(data?.referencedMfsIds ?? []).includes(m.id) && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteMfs(m)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 border border-red-200 text-[#DC2626] rounded-md hover:bg-red-50 font-medium"
+                          >
+                            <Trash2 className="w-3 h-3" aria-hidden="true" />
+                            <span>Delete</span>
+                          </button>
+                        )}
                       </div>
                     )}
                   </td>
@@ -396,9 +445,14 @@ export function ProvidersPage() {
               <h3 className="font-display text-base font-bold text-slate-900">
                 {editingBank ? `Edit ${editingBank.bankCode}` : 'Add Dynamic Bank Account'}
               </h3>
-              <button type="button" onClick={() => { setShowBankModal(false); setEditingBank(null); }}><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => { setShowBankModal(false); setEditingBank(null); setModalError(''); }}><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={handleAddBank} className="space-y-3">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="block font-semibold mb-1">Bank Name *</label>
                 <input type="text" required value={bankForm.bankName} onChange={(e) => setBankForm((f) => ({ ...f, bankName: e.target.value }))} placeholder="e.g. Dutch-Bangla Bank PLC" className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
@@ -432,7 +486,7 @@ export function ProvidersPage() {
                 </div>
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => { setShowBankModal(false); setEditingBank(null); }} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button type="button" onClick={() => { setShowBankModal(false); setEditingBank(null); setModalError(''); }} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
                 <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">
                   {editingBank ? 'Update Bank Account' : 'Save Bank Account'}
                 </button>
@@ -450,9 +504,14 @@ export function ProvidersPage() {
               <h3 className="font-display text-base font-bold text-slate-900">
                 {editingMfs ? `Edit ${editingMfs.providerCode}` : 'Add Dynamic MFS Provider'}
               </h3>
-              <button type="button" onClick={() => { setShowMfsModal(false); setEditingMfs(null); }}><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => { setShowMfsModal(false); setEditingMfs(null); setModalError(''); }}><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={handleAddMfs} className="space-y-3">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="block font-semibold mb-1">MFS Provider Name *</label>
                 <input type="text" required value={mfsForm.providerName} onChange={(e) => setMfsForm((f) => ({ ...f, providerName: e.target.value }))} placeholder="e.g. Rocket, Upay, bKash Merchant 2" className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
@@ -486,7 +545,7 @@ export function ProvidersPage() {
                 </div>
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => { setShowMfsModal(false); setEditingMfs(null); }} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button type="button" onClick={() => { setShowMfsModal(false); setEditingMfs(null); setModalError(''); }} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
                 <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">
                   {editingMfs ? 'Update MFS Provider' : 'Save MFS Provider'}
                 </button>

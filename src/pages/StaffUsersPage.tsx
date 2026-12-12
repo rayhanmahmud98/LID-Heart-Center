@@ -27,6 +27,7 @@ export function StaffUsersPage() {
   const [data, setData] = useState<StaffPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [deptFilter, setDeptFilter] = useState('ALL');
   const [showAddModal, setShowAddModal] = useState(false);
@@ -63,6 +64,7 @@ export function StaffUsersPage() {
 
   const openAddModal = () => {
     setEditingStaff(null);
+    setModalError('');
     setForm({
       name: '',
       phone: '',
@@ -79,6 +81,7 @@ export function StaffUsersPage() {
 
   const openEditModal = (s: StaffProfile) => {
     setEditingStaff(s);
+    setModalError('');
     setForm({
       name: s.name,
       phone: s.phone,
@@ -95,7 +98,7 @@ export function StaffUsersPage() {
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     try {
       if (editingStaff) {
         await apiFetch(`/api/admin/staff/${editingStaff.id}`, {
@@ -128,7 +131,7 @@ export function StaffUsersPage() {
       setForm({ ...form, name: '', phone: '', email: '', notes: '' });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save staff profile.');
+      setModalError(err instanceof Error ? err.message : 'Unable to save staff profile.');
     }
   };
 
@@ -269,9 +272,14 @@ export function StaffUsersPage() {
               <h3 className="font-display text-base font-bold text-slate-900">
                 {editingStaff ? `Edit ${editingStaff.staffCode}` : 'Add Staff Profile'}
               </h3>
-              <button type="button" onClick={() => { setShowAddModal(false); setEditingStaff(null); }}><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => { setShowAddModal(false); setEditingStaff(null); setModalError(''); }}><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={handleCreate} className="space-y-3">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="block font-semibold mb-1">Full Name *</label>
                 <input type="text" required value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
@@ -282,8 +290,8 @@ export function StaffUsersPage() {
                   <input type="text" required value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Email *</label>
-                  <input type="email" required value={form.email} onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                  <label className="block font-semibold mb-1">Email</label>
+                  <input type="email" value={form.email} onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -317,7 +325,7 @@ export function StaffUsersPage() {
                 )}
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => { setShowAddModal(false); setEditingStaff(null); }} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button type="button" onClick={() => { setShowAddModal(false); setEditingStaff(null); setModalError(''); }} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
                 <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">
                   {editingStaff ? 'Update Staff Profile' : 'Save Staff Profile'}
                 </button>

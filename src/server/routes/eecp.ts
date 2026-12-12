@@ -356,6 +356,9 @@ router.patch('/sessions/:id', requireAuth, requirePermission('eecp.complete_sess
 
       const trt = await tx.findTreatmentById(existing.treatmentId);
       if (!trt) throw new Error('Treatment package not found.');
+      if (trt.status === 'Discontinued') {
+        throw new Error('Cannot modify or complete sessions on a Discontinued treatment package.');
+      }
 
       // Corrections to an already Completed session require correction permission & reason
       if (existing.status === 'Completed') {

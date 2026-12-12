@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Edit3, Save, X } from 'lucide-react';
+import { ArrowLeft, Edit3, Printer, Save, X } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { formatBdt } from '../shared/money.ts';
@@ -14,10 +14,12 @@ import type {
   Payment,
   Refund,
   SeminarRegistration,
+  StaffProfile,
 } from '../shared/types.ts';
 
 interface ProfilePayload {
   patient: Patient;
+  doctors?: StaffProfile[];
   sourceLead: SeminarRegistration | null;
   treatments: EecpTreatment[];
   sessions: EecpSession[];
@@ -43,7 +45,9 @@ export function PatientProfilePage() {
   const [notesDraft, setNotesDraft] = useState('');
   const [statusDraft, setStatusDraft] = useState<Patient['status']>('Active');
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [notesError, setNotesError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [showEditModal, setShowEditModal] = useState(false);
   const [editForm, setEditForm] = useState({
@@ -54,6 +58,7 @@ export function PatientProfilePage() {
     address: '',
     areaThana: '',
     emergencyContact: '',
+    assignedDoctorId: '',
     existingConditions: '',
     currentMedications: '',
     allergies: '',
@@ -63,14 +68,14 @@ export function PatientProfilePage() {
   const load = async () => {
     if (!id) return;
     setLoading(true);
-    setError('');
+    setLoadError('');
     try {
       const res = await apiFetch<ProfilePayload>(`/api/patients/${id}/profile`);
       setData(res);
       setNotesDraft(res.patient.clinicalNotes);
       setStatusDraft(res.patient.status);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load patient profile.');
+      setLoadError(err instanceof Error ? err.message : 'Unable to load patient profile.');
     } finally {
       setLoading(false);
     }
@@ -83,6 +88,8 @@ export function PatientProfilePage() {
   const openEditDemographics = () => {
     if (!data) return;
     const p = data.patient;
+    setModalError('');
+    setFeedback('');
     setEditForm({
       fullName: p.fullName,
       phone: p.phone,
@@ -91,6 +98,7 @@ export function PatientProfilePage() {
       address: p.address,
       areaThana: p.areaThana,
       emergencyContact: p.emergencyContact,
+      assignedDoctorId: p.assignedDoctorId ?? '',
       existingConditions: p.existingConditions,
       currentMedications: p.currentMedications,
       allergies: p.allergies,
@@ -102,27 +110,29 @@ export function PatientProfilePage() {
   const handleSaveDemographics = async (e: FormEvent) => {
     e.preventDefault();
     if (!id) return;
-    setError('');
+    setModalError('');
     try {
       await apiFetch(`/api/patients/${id}`, {
         method: 'PATCH',
         body: JSON.stringify({
           ...editForm,
           age: Number(editForm.age),
+          assignedDoctorId: editForm.assignedDoctorId || null,
         }),
       });
       setShowEditModal(false);
       setFeedback('Patient demographics & medical history updated.');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to update patient.');
+      setModalError(err instanceof Error ? err.message : 'Unable to update patient.');
     }
   };
 
   const handleSaveNotes = async (e: FormEvent) => {
     e.preventDefault();
     if (!id) return;
-    setError('');
+    setNotesError('');
+    setFeedback('');
     try {
       await apiFetch(`/api/patients/${id}`, {
         method: 'PATCH',
@@ -131,15 +141,15 @@ export function PatientProfilePage() {
       setFeedback('Patient clinical notes & status saved.');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to update patient.');
+      setNotesError(err instanceof Error ? err.message : 'Unable to update patient.');
     }
   };
 
-  if (loading) return <div className="text-xs text-slate-500 p-6">Loading patient profile...</div>;
-  if (error || !data) {
+  if (loading && !data) return <div className="text-xs text-slate-500 p-6">Loading patient profile...</div>;
+  if (!data) {
     return (
       <div className="bg-white border border-red-200 rounded-xl p-6 text-xs text-red-800">
-        {error || 'Patient not found.'}
+        {loadError || 'Patient not found.'}
       </div>
     );
   }
@@ -148,13 +158,21 @@ export function PatientProfilePage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 no-print">
         <Link to="/patients" className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-[#DC2626]">
           <ArrowLeft className="w-4 h-4" aria-hidden="true" />
           <span>Back to Patients</span>
         </Link>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5 flex-wrap">
           {feedback && <span className="text-xs font-semibold text-emerald-700">{feedback}</span>}
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 rounded-lg text-xs font-semibold text-slate-800"
+          >
+            <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Print Profile</span>
+          </button>
           {can('patients.manage') && (
             <button
               type="button"
@@ -274,6 +292,11 @@ export function PatientProfilePage() {
             <h3 className="font-display text-sm font-bold text-slate-900 mb-3">
               Doctor Notes &amp; Patient Status
             </h3>
+            {notesError && (
+              <div role="alert" className="mb-3 bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                {notesError}
+              </div>
+            )}
             <form onSubmit={handleSaveNotes} className="space-y-3 text-xs">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Patient Status</label>
@@ -513,11 +536,16 @@ export function PatientProfilePage() {
               <h3 className="font-display text-base font-bold text-slate-900">
                 Edit Patient Record — {patient.patientCode}
               </h3>
-              <button type="button" onClick={() => setShowEditModal(false)} className="p-1 text-slate-400 hover:text-slate-700">
+              <button type="button" onClick={() => { setShowEditModal(false); setModalError(''); }} className="p-1 text-slate-400 hover:text-slate-700">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <form onSubmit={handleSaveDemographics} className="p-5 space-y-3 text-xs">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
@@ -556,6 +584,21 @@ export function PatientProfilePage() {
                   <input required value={editForm.emergencyContact} onChange={(e) => setEditForm((f) => ({ ...f, emergencyContact: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
                 </div>
               </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Assigned Cardiologist</label>
+                <select
+                  value={editForm.assignedDoctorId}
+                  onChange={(e) => setEditForm((f) => ({ ...f, assignedDoctorId: e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">Unassigned</option>
+                  {(data.doctors ?? []).map((doc) => (
+                    <option key={doc.id} value={doc.id}>
+                      {doc.name} ({doc.designation})
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Existing Conditions</label>
@@ -575,7 +618,7 @@ export function PatientProfilePage() {
                 <textarea rows={2} value={editForm.medicalHistory} onChange={(e) => setEditForm((f) => ({ ...f, medicalHistory: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowEditModal(false)} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button type="button" onClick={() => { setShowEditModal(false); setModalError(''); }} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
                 <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">Save Changes</button>
               </div>
             </form>

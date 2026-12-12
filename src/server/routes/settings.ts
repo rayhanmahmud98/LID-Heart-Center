@@ -40,7 +40,28 @@ const confirmSchema = z.object({
 router.get('/', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const repo = getRepository();
-    const canManageBackups = hasPermission(req.authUser!, 'backup.manage');
+    const actor = req.authUser!;
+    const canViewSettings =
+      hasPermission(actor, 'settings.manage') ||
+      hasPermission(actor, 'backup.manage') ||
+      hasPermission(actor, 'demo.reset');
+    if (!canViewSettings) {
+      await repo.appendAuditLog(
+        buildAuditLog({
+          user: actor,
+          action: 'ACCESS_DENIED',
+          module: 'Settings',
+          recordType: 'ClinicSettings',
+          recordId: 'clinic_settings',
+          description: `Access denied for ${actor.name} (${actor.role}) requesting Settings endpoint.`,
+          success: false,
+          ipAddress: getClientIp(req),
+        }),
+      );
+      res.status(403).json({ error: 'Insufficient permission to access clinic settings.' });
+      return;
+    }
+    const canManageBackups = hasPermission(actor, 'backup.manage');
     const storageStatus = await repo.getStorageStatus();
     const data = await repo.withTransaction(async (tx) => {
       const [settings, backups] = await Promise.all([

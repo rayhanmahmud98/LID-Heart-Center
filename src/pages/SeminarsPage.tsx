@@ -39,6 +39,7 @@ export function SeminarsPage() {
   const [data, setData] = useState<SeminarsPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [feedback, setFeedback] = useState('');
 
   const [selectedSeminarId, setSelectedSeminarId] = useState<string>('ALL');
@@ -79,6 +80,12 @@ export function SeminarsPage() {
   });
 
   const [leadUpdateForm, setLeadUpdateForm] = useState({
+    fullName: '',
+    phone: '',
+    age: '55',
+    gender: 'Male',
+    areaThana: '',
+    reportedHeartCondition: '',
     attendanceStatus: 'Attended',
     leadStatus: 'Contacted',
     followUpDate: '',
@@ -117,6 +124,7 @@ export function SeminarsPage() {
 
   const openNewSeminarModal = () => {
     setEditingSeminar(null);
+    setModalError('');
     setSemForm({
       title: '',
       date: getDhakaDateIso(),
@@ -132,6 +140,7 @@ export function SeminarsPage() {
 
   const openEditSeminarModal = (sem: SeminarSummary) => {
     setEditingSeminar(sem);
+    setModalError('');
     setSemForm({
       title: sem.title,
       date: sem.date,
@@ -145,9 +154,23 @@ export function SeminarsPage() {
     setShowNewSeminar(true);
   };
 
+  const handleCancelSeminar = async (sem: SeminarSummary) => {
+    setError('');
+    try {
+      await apiFetch(`/api/seminars/${sem.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'Cancelled' }),
+      });
+      setFeedback(`Cancelled seminar ${sem.seminarCode}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to cancel seminar.');
+    }
+  };
+
   const handleCreateSeminar = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     try {
       if (editingSeminar) {
         await apiFetch(`/api/seminars/${editingSeminar.id}`, {
@@ -167,13 +190,13 @@ export function SeminarsPage() {
       setSemForm({ ...semForm, title: '', description: '' });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save seminar.');
+      setModalError(err instanceof Error ? err.message : 'Unable to save seminar.');
     }
   };
 
   const handleCreateRegistration = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     try {
       await apiFetch('/api/seminars/registrations', {
         method: 'POST',
@@ -195,13 +218,20 @@ export function SeminarsPage() {
       });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to register attendee.');
+      setModalError(err instanceof Error ? err.message : 'Unable to register attendee.');
     }
   };
 
   const openLeadDrawer = (lead: SeminarRegistration) => {
+    setModalError('');
     setActiveLead(lead);
     setLeadUpdateForm({
+      fullName: lead.fullName,
+      phone: lead.phone,
+      age: String(lead.age),
+      gender: lead.gender,
+      areaThana: lead.areaThana,
+      reportedHeartCondition: lead.reportedHeartCondition,
       attendanceStatus: lead.attendanceStatus,
       leadStatus: lead.leadStatus,
       followUpDate: lead.followUpDate ?? '',
@@ -214,25 +244,38 @@ export function SeminarsPage() {
   const handleUpdateLead = async (e: FormEvent) => {
     e.preventDefault();
     if (!activeLead) return;
-    setError('');
+    setModalError('');
     try {
+      const payload: Record<string, unknown> = {
+        attendanceStatus: leadUpdateForm.attendanceStatus,
+        leadStatus: leadUpdateForm.leadStatus,
+        followUpDate: leadUpdateForm.followUpDate || null,
+        followUpNotes: leadUpdateForm.followUpNotes,
+        assignedStaffId: leadUpdateForm.assignedStaffId || null,
+        activityNote: leadUpdateForm.activityNote,
+      };
+      if (!activeLead.convertedPatientId) {
+        payload.fullName = leadUpdateForm.fullName;
+        payload.phone = leadUpdateForm.phone;
+        payload.age = Number(leadUpdateForm.age);
+        payload.gender = leadUpdateForm.gender;
+        payload.areaThana = leadUpdateForm.areaThana;
+        payload.reportedHeartCondition = leadUpdateForm.reportedHeartCondition;
+      }
       await apiFetch(`/api/seminars/registrations/${activeLead.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({
-          ...leadUpdateForm,
-          followUpDate: leadUpdateForm.followUpDate || null,
-          assignedStaffId: leadUpdateForm.assignedStaffId || null,
-        }),
+        body: JSON.stringify(payload),
       });
       setActiveLead(null);
       setFeedback('Lead follow-up updated.');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to update lead.');
+      setModalError(err instanceof Error ? err.message : 'Unable to update lead.');
     }
   };
 
   const openConvertModal = (lead: SeminarRegistration) => {
+    setModalError('');
     setConvertLeadTarget(lead);
     setConvertForm({
       address: `${lead.areaThana}, Chattogram`,
@@ -249,7 +292,7 @@ export function SeminarsPage() {
   const handleConvertLead = async (e: FormEvent) => {
     e.preventDefault();
     if (!convertLeadTarget) return;
-    setError('');
+    setModalError('');
     try {
       const res = await apiFetch<{ patient: { patientCode: string; fullName: string } }>(
         `/api/seminars/registrations/${convertLeadTarget.id}/convert`,
@@ -265,7 +308,7 @@ export function SeminarsPage() {
       setFeedback(`Lead converted to Patient ${res.patient.patientCode} (${res.patient.fullName}).`);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lead conversion failed.');
+      setModalError(err instanceof Error ? err.message : 'Lead conversion failed.');
     }
   };
 
@@ -354,7 +397,7 @@ export function SeminarsPage() {
             <>
               <button
                 type="button"
-                onClick={() => setShowNewReg(true)}
+                onClick={() => { setModalError(''); setShowNewReg(true); }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-900 rounded-lg hover:bg-slate-50"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -407,14 +450,25 @@ export function SeminarsPage() {
                 </span>
                 <div className="flex items-center gap-2.5 shrink-0">
                   {can('seminars.manage') && (
-                    <button
-                      type="button"
-                      onClick={() => openEditSeminarModal(sem)}
-                      className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-medium"
-                    >
-                      <Edit3 className="w-3 h-3" aria-hidden="true" />
-                      <span>Edit</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openEditSeminarModal(sem)}
+                        className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-medium"
+                      >
+                        <Edit3 className="w-3 h-3" aria-hidden="true" />
+                        <span>Edit</span>
+                      </button>
+                      {sem.status !== 'Cancelled' && sem.status !== 'Completed' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCancelSeminar(sem)}
+                          className="text-slate-500 hover:text-[#DC2626] font-medium"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </>
                   )}
                   <button
                     type="button"
@@ -573,11 +627,16 @@ export function SeminarsPage() {
               <h3 className="font-display text-base font-bold text-slate-900">
                 {editingSeminar ? `Edit ${editingSeminar.seminarCode}` : 'Create New Seminar'}
               </h3>
-              <button type="button" onClick={() => { setShowNewSeminar(false); setEditingSeminar(null); }} aria-label="Close modal">
+              <button type="button" onClick={() => { setShowNewSeminar(false); setEditingSeminar(null); setModalError(''); }} aria-label="Close modal">
                 <X className="w-5 h-5 text-slate-500" />
               </button>
             </div>
             <form onSubmit={handleCreateSeminar} className="space-y-3 text-xs">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Seminar Title</label>
                 <input
@@ -663,7 +722,7 @@ export function SeminarsPage() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => { setShowNewSeminar(false); setEditingSeminar(null); }}
+                  onClick={() => { setShowNewSeminar(false); setEditingSeminar(null); setModalError(''); }}
                   className="px-4 py-2 border border-slate-300 rounded-lg"
                 >
                   Cancel
@@ -683,11 +742,16 @@ export function SeminarsPage() {
           <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full p-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-display text-base font-bold text-slate-900">Register Seminar Attendee</h3>
-              <button type="button" onClick={() => setShowNewReg(false)} aria-label="Close modal">
+              <button type="button" onClick={() => { setShowNewReg(false); setModalError(''); }} aria-label="Close modal">
                 <X className="w-5 h-5 text-slate-500" />
               </button>
             </div>
             <form onSubmit={handleCreateRegistration} className="space-y-3 text-xs">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Seminar</label>
                 <select
@@ -796,7 +860,7 @@ export function SeminarsPage() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowNewReg(false)}
+                  onClick={() => { setShowNewReg(false); setModalError(''); }}
                   className="px-4 py-2 border border-slate-300 rounded-lg"
                 >
                   Cancel
@@ -823,12 +887,86 @@ export function SeminarsPage() {
                   {activeLead.phone} · {activeLead.areaThana}
                 </p>
               </div>
-              <button type="button" onClick={() => setActiveLead(null)} aria-label="Close modal">
+              <button type="button" onClick={() => { setActiveLead(null); setModalError(''); }} aria-label="Close modal">
                 <X className="w-5 h-5 text-slate-500" />
               </button>
             </div>
 
             <form onSubmit={handleUpdateLead} className="space-y-3 text-xs">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
+              {!activeLead.convertedPatientId && (
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                  <div className="text-[11px] font-bold text-slate-700">Attendee Details</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Full Name</label>
+                      <input
+                        required
+                        value={leadUpdateForm.fullName}
+                        onChange={(e) => setLeadUpdateForm({ ...leadUpdateForm, fullName: e.target.value })}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Phone</label>
+                      <input
+                        required
+                        value={leadUpdateForm.phone}
+                        onChange={(e) => setLeadUpdateForm({ ...leadUpdateForm, phone: e.target.value })}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Age</label>
+                      <input
+                        type="number"
+                        required
+                        min={12}
+                        max={115}
+                        value={leadUpdateForm.age}
+                        onChange={(e) => setLeadUpdateForm({ ...leadUpdateForm, age: e.target.value })}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Gender</label>
+                      <select
+                        value={leadUpdateForm.gender}
+                        onChange={(e) => setLeadUpdateForm({ ...leadUpdateForm, gender: e.target.value })}
+                        className="w-full px-2 py-1.5 border border-slate-300 rounded-lg bg-white"
+                      >
+                        <option value="Male">Male</option>
+                        <option value="Female">Female</option>
+                        <option value="Other">Other</option>
+                        <option value="Not Collected">Not Collected</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Area / Thana</label>
+                      <input
+                        required
+                        value={leadUpdateForm.areaThana}
+                        onChange={(e) => setLeadUpdateForm({ ...leadUpdateForm, areaThana: e.target.value })}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Reported Heart Condition</label>
+                    <input
+                      value={leadUpdateForm.reportedHeartCondition}
+                      onChange={(e) => setLeadUpdateForm({ ...leadUpdateForm, reportedHeartCondition: e.target.value })}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">Attendance</label>
@@ -893,7 +1031,7 @@ export function SeminarsPage() {
                 </div>
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Follow-up Notes / Activity</label>
+                <label className="block font-medium text-slate-700 mb-1">Follow-up Notes</label>
                 <textarea
                   rows={2}
                   value={leadUpdateForm.followUpNotes}
@@ -903,10 +1041,22 @@ export function SeminarsPage() {
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                 />
               </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Activity Log Entry (Optional)</label>
+                <input
+                  type="text"
+                  value={leadUpdateForm.activityNote}
+                  onChange={(e) =>
+                    setLeadUpdateForm({ ...leadUpdateForm, activityNote: e.target.value })
+                  }
+                  placeholder="e.g. Called spouse, confirmed consultation for Sunday 11 AM"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setActiveLead(null)}
+                  onClick={() => { setActiveLead(null); setModalError(''); }}
                   className="px-4 py-2 border border-slate-300 rounded-lg"
                 >
                   Close
@@ -950,11 +1100,16 @@ export function SeminarsPage() {
                   {convertLeadTarget.fullName} ({convertLeadTarget.phone}) · Preserves {convertLeadTarget.registrationCode}
                 </p>
               </div>
-              <button type="button" onClick={() => setConvertLeadTarget(null)} aria-label="Close modal">
+              <button type="button" onClick={() => { setConvertLeadTarget(null); setModalError(''); }} aria-label="Close modal">
                 <X className="w-5 h-5 text-slate-500" />
               </button>
             </div>
             <form onSubmit={handleConvertLead} className="space-y-3 text-xs">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Full Address (Chattogram)</label>
                 <input
@@ -1021,7 +1176,7 @@ export function SeminarsPage() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setConvertLeadTarget(null)}
+                  onClick={() => { setConvertLeadTarget(null); setModalError(''); }}
                   className="px-4 py-2 border border-slate-300 rounded-lg"
                 >
                   Cancel

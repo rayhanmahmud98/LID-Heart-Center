@@ -10,7 +10,9 @@ import {
 import { getRepository } from '../store/index.ts';
 import { nextSequenceFromCodes } from '../../shared/date.ts';
 import { calculateRemainingBalancePaisa } from '../../shared/money.ts';
-import { patientCreateSchema } from '../../shared/validation.ts';
+import { normalizeBdPhone, patientCreateSchema } from '../../shared/validation.ts';
+
+class ConflictError extends Error {}
 
 const router = Router();
 
@@ -84,7 +86,7 @@ router.get('/:id/profile', requireAuth, requirePermission('patients.view', 'Pati
       const patient = await tx.findPatientById(id);
       if (!patient) return null;
 
-      const [treatments, sessions, appointments, payments, installments, refunds, auditLogs, sourceLead] =
+      const [treatments, sessions, appointments, payments, installments, refunds, auditLogs, sourceLead, staff] =
         await Promise.all([
           tx.listTreatments(),
           tx.listSessions(),
@@ -94,7 +96,15 @@ router.get('/:id/profile', requireAuth, requirePermission('patients.view', 'Pati
           tx.listRefunds(),
           tx.listAuditLogs(),
           patient.sourceLeadId ? tx.findSeminarRegistrationById(patient.sourceLeadId) : Promise.resolve(null),
+          tx.listStaff(),
         ]);
+
+      const doctors = staff.filter(
+        (s) =>
+          s.department.toLowerCase().includes('cardiology') ||
+          s.designation.toLowerCase().includes('doctor') ||
+          s.designation.toLowerCase().includes('cardiologist'),
+      );
 
       const patTreatments = treatments.filter((t) => t.patientId === id);
       const patSessions = sessions.filter((s) => s.patientId === id);
@@ -133,6 +143,7 @@ router.get('/:id/profile', requireAuth, requirePermission('patients.view', 'Pati
       return {
         patient,
         sourceLead,
+        doctors,
         treatments: patTreatments,
         sessions: patSessions,
         appointments: patAppointments,
@@ -172,10 +183,14 @@ router.post('/', requireAuth, requirePermission('patients.manage', 'Patients'), 
   const actor = req.authUser!;
   try {
     const patient = await repo.withTransaction(async (tx) => {
+      const normalizedPhone = normalizeBdPhone(parsed.data.phone);
+      await tx.acquirePatientPhoneLock(normalizedPhone);
       const existing = await tx.listPatients();
-      const dup = existing.find((p) => p.phone === parsed.data.phone);
+      const dup = existing.find((p) => normalizeBdPhone(p.phone) === normalizedPhone);
       if (dup) {
-        throw new Error(`A patient (${dup.fullName}, ${dup.patientCode}) already exists with phone ${parsed.data.phone}.`);
+        throw new ConflictError(
+          `A patient (${dup.fullName}, ${dup.patientCode}) already exists with phone ${normalizedPhone}.`,
+        );
       }
 
       const settings = await tx.getSettings();
@@ -193,7 +208,7 @@ router.post('/', requireAuth, requirePermission('patients.manage', 'Patients'), 
         id: `pat-${crypto.randomUUID().slice(0, 8)}`,
         patientCode: `${settings.patientIdPrefix}-${patSeq}`,
         fullName: parsed.data.fullName,
-        phone: parsed.data.phone,
+        phone: normalizedPhone,
         dateOfBirth: parsed.data.dateOfBirth ?? null,
         age: parsed.data.age,
         gender: parsed.data.gender,
@@ -234,7 +249,9 @@ router.post('/', requireAuth, requirePermission('patients.manage', 'Patients'), 
     });
     res.status(201).json({ patient });
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to register patient.' });
+    res
+      .status(err instanceof ConflictError ? 409 : 400)
+      .json({ error: err instanceof Error ? err.message : 'Unable to register patient.' });
   }
 });
 
@@ -256,6 +273,21 @@ router.patch('/:id', requireAuth, requirePermission('patients.manage', 'Patients
         throw new Error('Forbidden: You do not have permission to archive patient records.');
       }
 
+      let nextPhone = existing.phone;
+      if (parsed.data.phone !== undefined) {
+        nextPhone = normalizeBdPhone(parsed.data.phone);
+        await tx.acquirePatientPhoneLock(nextPhone);
+        const allPatients = await tx.listPatients();
+        const dup = allPatients.find(
+          (p) => p.id !== existing.id && normalizeBdPhone(p.phone) === nextPhone,
+        );
+        if (dup) {
+          throw new ConflictError(
+            `Another patient (${dup.fullName}, ${dup.patientCode}) already uses phone ${nextPhone}.`,
+          );
+        }
+      }
+
       const doctor =
         parsed.data.assignedDoctorId !== undefined
           ? parsed.data.assignedDoctorId
@@ -266,6 +298,7 @@ router.patch('/:id', requireAuth, requirePermission('patients.manage', 'Patients
       const next = {
         ...existing,
         ...parsed.data,
+        phone: nextPhone,
         assignedDoctorId: doctor !== undefined ? (doctor?.id ?? null) : existing.assignedDoctorId,
         assignedDoctorName: doctor !== undefined ? (doctor?.name ?? null) : existing.assignedDoctorName,
         updatedAt: new Date().toISOString(),
@@ -280,8 +313,18 @@ router.patch('/:id', requireAuth, requirePermission('patients.manage', 'Patients
           recordType: 'Patient',
           recordId: existing.id,
           description: `Updated patient record ${existing.patientCode} (${next.fullName}).`,
-          previousValues: { status: existing.status, clinicalNotes: existing.clinicalNotes },
-          newValues: { status: next.status, clinicalNotes: next.clinicalNotes },
+          previousValues: {
+            status: existing.status,
+            phone: existing.phone,
+            assignedDoctorId: existing.assignedDoctorId,
+            clinicalNotes: existing.clinicalNotes,
+          },
+          newValues: {
+            status: next.status,
+            phone: next.phone,
+            assignedDoctorId: next.assignedDoctorId,
+            clinicalNotes: next.clinicalNotes,
+          },
           success: true,
           ipAddress: getClientIp(req),
         }),
@@ -290,7 +333,16 @@ router.patch('/:id', requireAuth, requirePermission('patients.manage', 'Patients
     });
     res.json({ patient: updated });
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update patient.' });
+    const msg = err instanceof Error ? err.message : 'Unable to update patient.';
+    const status =
+      err instanceof ConflictError
+        ? 409
+        : msg.startsWith('Forbidden')
+          ? 403
+          : msg === 'Patient not found.'
+            ? 404
+            : 400;
+    res.status(status).json({ error: msg });
   }
 });
 

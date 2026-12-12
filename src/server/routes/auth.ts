@@ -351,6 +351,7 @@ router.post('/change-password', requireAuth, async (req: AuthenticatedRequest, r
         }),
       );
     });
+    await repo.revokeUserSessions(actor.id);
     res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to change password.' });

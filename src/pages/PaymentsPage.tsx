@@ -78,6 +78,7 @@ export function PaymentsPage() {
   const [data, setData] = useState<PaymentsPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [activeTab, setActiveTab] = useState<PaymentTab>('pending');
   const [query, setQuery] = useState('');
@@ -103,7 +104,7 @@ export function PaymentsPage() {
     providerId: '',
     externalTrxId: '',
     maskedSenderAccount: '',
-    confirmCashImmediately: true,
+    confirmCashImmediately: false,
     remarks: '',
   });
 
@@ -147,6 +148,7 @@ export function PaymentsPage() {
     const firstPatient = data?.patients[0];
     const firstTrt = data?.treatments.find((t) => t.patientId === firstPatient?.id);
     const defaultMfs = data?.activeMfs[0]?.id ?? '';
+    setModalError('');
     setPayForm({
       patientId: firstPatient?.id ?? '',
       treatmentId: firstTrt?.id ?? '',
@@ -156,7 +158,7 @@ export function PaymentsPage() {
       providerId: defaultMfs,
       externalTrxId: '',
       maskedSenderAccount: '',
-      confirmCashImmediately: true,
+      confirmCashImmediately: can('payments.verify'),
       remarks: '',
     });
     setShowRecordModal(true);
@@ -164,7 +166,7 @@ export function PaymentsPage() {
 
   const handleRecordPayment = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     setFeedback('');
     try {
       const res = await apiFetch<{ payment: Payment }>('/api/payments', {
@@ -186,7 +188,8 @@ export function PaymentsPage() {
               ? 'N/A — Cash Payment'
               : payForm.externalTrxId.trim(),
           maskedSenderAccount: payForm.maskedSenderAccount,
-          confirmCashImmediately: payForm.paymentMethod === 'Cash' && payForm.confirmCashImmediately,
+          confirmCashImmediately:
+            can('payments.verify') && payForm.paymentMethod === 'Cash' && payForm.confirmCashImmediately,
           remarks: payForm.remarks,
         }),
       });
@@ -197,7 +200,7 @@ export function PaymentsPage() {
       setActiveTab(res.payment.verificationStatus === 'Verified' ? 'verified' : 'pending');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to record payment.');
+      setModalError(err instanceof Error ? err.message : 'Unable to record payment.');
     }
   };
 
@@ -218,7 +221,7 @@ export function PaymentsPage() {
   const handleRejectSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!rejectTarget) return;
-    setError('');
+    setModalError('');
     try {
       const res = await apiFetch<{ payment: Payment }>(`/api/payments/${rejectTarget.id}/reject`, {
         method: 'POST',
@@ -229,7 +232,7 @@ export function PaymentsPage() {
       setFeedback(`Rejected payment ${res.payment.paymentCode}.`);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reject payment.');
+      setModalError(err instanceof Error ? err.message : 'Unable to reject payment.');
     }
   };
 
@@ -245,7 +248,7 @@ export function PaymentsPage() {
 
   const handleCreateInstallment = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     try {
       await apiFetch('/api/payments/installments', {
         method: 'POST',
@@ -260,13 +263,13 @@ export function PaymentsPage() {
       setActiveTab('installments');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to add installment.');
+      setModalError(err instanceof Error ? err.message : 'Unable to add installment.');
     }
   };
 
   const handleCreateRefund = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     try {
       await apiFetch('/api/payments/refunds', {
         method: 'POST',
@@ -280,7 +283,7 @@ export function PaymentsPage() {
       setActiveTab('refunds');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to record refund.');
+      setModalError(err instanceof Error ? err.message : 'Unable to record refund.');
     }
   };
 
@@ -298,7 +301,7 @@ export function PaymentsPage() {
   const handleRejectRefundSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!rejectRefundTarget) return;
-    setError('');
+    setModalError('');
     try {
       await apiFetch(`/api/payments/refunds/${rejectRefundTarget.id}/reject`, {
         method: 'POST',
@@ -309,7 +312,7 @@ export function PaymentsPage() {
       setRejectRefundReason('');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reject refund.');
+      setModalError(err instanceof Error ? err.message : 'Unable to reject refund.');
     }
   };
 
@@ -416,6 +419,7 @@ export function PaymentsPage() {
                 onClick={() => {
                   const p0 = data?.patients[0];
                   const t0 = data?.treatments.find((t) => t.patientId === p0?.id);
+                  setModalError('');
                   setInsForm((f) => ({
                     ...f,
                     patientId: p0?.id ?? '',
@@ -443,6 +447,7 @@ export function PaymentsPage() {
               onClick={() => {
                 const p0 = data?.patients[0];
                 const t0 = data?.treatments.find((t) => t.patientId === p0?.id);
+                setModalError('');
                 setRefForm((f) => ({
                   ...f,
                   patientId: p0?.id ?? '',
@@ -562,6 +567,7 @@ export function PaymentsPage() {
                             <button
                               type="button"
                               onClick={() => {
+                                setModalError('');
                                 setRejectTarget(p);
                                 setRejectReason('');
                               }}
@@ -727,6 +733,7 @@ export function PaymentsPage() {
                           <button
                             type="button"
                             onClick={() => {
+                              setModalError('');
                               setRejectRefundTarget(r);
                               setRejectRefundReason('');
                             }}
@@ -761,11 +768,16 @@ export function PaymentsPage() {
                 <CreditCard className="w-4 h-4 text-[#DC2626]" aria-hidden="true" />
                 <span>Record Manual Payment</span>
               </h3>
-              <button type="button" onClick={() => setShowRecordModal(false)} className="p-1 text-slate-400 hover:text-slate-700">
+              <button type="button" onClick={() => { setShowRecordModal(false); setModalError(''); }} className="p-1 text-slate-400 hover:text-slate-700">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <form onSubmit={handleRecordPayment} className="p-5 space-y-4 text-xs">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Patient *</label>
                 <select
@@ -911,16 +923,22 @@ export function PaymentsPage() {
                   <div className="text-slate-700">
                     External TrxID: <strong className="font-mono">N/A — Cash Payment</strong>
                   </div>
-                  <label className="flex items-center gap-2 text-slate-800 font-medium cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={payForm.confirmCashImmediately}
-                      onChange={(e) =>
-                        setPayForm((f) => ({ ...f, confirmCashImmediately: e.target.checked }))
-                      }
-                    />
-                    <span>Confirm cash receipt immediately (marks Verified at reception counter)</span>
-                  </label>
+                  {can('payments.verify') ? (
+                    <label className="flex items-center gap-2 text-slate-800 font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={payForm.confirmCashImmediately}
+                        onChange={(e) =>
+                          setPayForm((f) => ({ ...f, confirmCashImmediately: e.target.checked }))
+                        }
+                      />
+                      <span>Confirm cash receipt immediately (marks Verified)</span>
+                    </label>
+                  ) : (
+                    <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
+                      Cash payment will be recorded as <strong>Pending Verification</strong> for Accountant/Manager confirmation.
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-3">
@@ -968,7 +986,7 @@ export function PaymentsPage() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowRecordModal(false)}
+                  onClick={() => { setShowRecordModal(false); setModalError(''); }}
                   className="px-4 py-2 border border-slate-300 rounded-lg font-medium text-slate-700"
                 >
                   Cancel
@@ -997,6 +1015,11 @@ export function PaymentsPage() {
               {rejectTarget.patientName} (TrxID: {rejectTarget.externalTrxId}).
             </p>
             <form onSubmit={handleRejectSubmit} className="space-y-3 text-xs">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <textarea
                 rows={3}
                 required
@@ -1009,7 +1032,7 @@ export function PaymentsPage() {
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setRejectTarget(null)}
+                  onClick={() => { setRejectTarget(null); setModalError(''); }}
                   className="px-4 py-2 border border-slate-300 rounded-lg font-medium text-slate-700"
                 >
                   Cancel
@@ -1038,6 +1061,11 @@ export function PaymentsPage() {
               {rejectRefundTarget.patientName}.
             </p>
             <form onSubmit={handleRejectRefundSubmit} className="space-y-3 text-xs">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <textarea
                 rows={3}
                 required
@@ -1050,7 +1078,7 @@ export function PaymentsPage() {
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setRejectRefundTarget(null)}
+                  onClick={() => { setRejectRefundTarget(null); setModalError(''); }}
                   className="px-4 py-2 border border-slate-300 rounded-lg font-medium text-slate-700"
                 >
                   Cancel
@@ -1073,9 +1101,14 @@ export function PaymentsPage() {
           <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-xl p-5 space-y-4 text-xs">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-bold text-slate-900">Add Installment Plan Item</h3>
-              <button type="button" onClick={() => setShowInstallmentModal(false)}><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => { setShowInstallmentModal(false); setModalError(''); }}><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={handleCreateInstallment} className="space-y-3">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="block font-semibold mb-1">Patient *</label>
                 <select
@@ -1125,7 +1158,7 @@ export function PaymentsPage() {
                 <input type="text" value={insForm.notes} onChange={(e) => setInsForm((f) => ({ ...f, notes: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowInstallmentModal(false)} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button type="button" onClick={() => { setShowInstallmentModal(false); setModalError(''); }} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
                 <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">Save Installment</button>
               </div>
             </form>
@@ -1139,9 +1172,14 @@ export function PaymentsPage() {
           <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-xl p-5 space-y-4 text-xs">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-bold text-slate-900">Record Patient Refund</h3>
-              <button type="button" onClick={() => setShowRefundModal(false)}><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => { setShowRefundModal(false); setModalError(''); }}><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={handleCreateRefund} className="space-y-3">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="block font-semibold mb-1">Patient *</label>
                 <select
@@ -1193,7 +1231,7 @@ export function PaymentsPage() {
                 <textarea rows={2} required minLength={5} value={refForm.reason} onChange={(e) => setRefForm((f) => ({ ...f, reason: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowRefundModal(false)} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button type="button" onClick={() => { setShowRefundModal(false); setModalError(''); }} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
                 <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">Submit Refund</button>
               </div>
             </form>

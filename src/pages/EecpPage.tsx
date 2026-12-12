@@ -52,6 +52,7 @@ export function EecpPage() {
   const [data, setData] = useState<EecpPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [selectedTreatmentId, setSelectedTreatmentId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -126,6 +127,7 @@ export function EecpPage() {
       data?.machines.find((m) => m.status === 'Available') ?? data?.machines[0];
 
     setEditingSession(null);
+    setModalError('');
     setSessionForm({
       treatmentId: trt.id,
       sessionNumber: String(nextNum),
@@ -149,6 +151,7 @@ export function EecpPage() {
 
   const openEditSession = (ses: EecpSession) => {
     setEditingSession(ses);
+    setModalError('');
     setSessionForm({
       treatmentId: ses.treatmentId,
       sessionNumber: String(ses.sessionNumber),
@@ -172,7 +175,7 @@ export function EecpPage() {
 
   const handleCreateTreatment = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     try {
       const res = await apiFetch<{ treatment: EecpTreatment }>('/api/eecp/treatments', {
         method: 'POST',
@@ -190,7 +193,7 @@ export function EecpPage() {
       setSelectedTreatmentId(res.treatment.id);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create treatment package.');
+      setModalError(err instanceof Error ? err.message : 'Unable to create treatment package.');
     }
   };
 
@@ -211,7 +214,7 @@ export function EecpPage() {
 
   const handleSaveSession = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     setFeedback('');
     try {
       const payload = {
@@ -250,7 +253,7 @@ export function EecpPage() {
       setEditingSession(null);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save EECP session.');
+      setModalError(err instanceof Error ? err.message : 'Unable to save EECP session.');
     }
   };
 
@@ -326,6 +329,7 @@ export function EecpPage() {
             <button
               type="button"
               onClick={() => {
+                setModalError('');
                 setTrtForm((f) => ({
                   ...f,
                   patientId: data?.patients[0]?.id ?? '',
@@ -530,7 +534,9 @@ export function EecpPage() {
                     </select>
                   )}
 
-                  {can('eecp.complete_session') && activeTreatment.completedSessionsCount < 35 && (
+                  {can('eecp.complete_session') &&
+                    activeTreatment.completedSessionsCount < 35 &&
+                    activeTreatment.status !== 'Discontinued' && (
                     <button
                       type="button"
                       onClick={() => openRecordSession(activeTreatment)}
@@ -542,6 +548,12 @@ export function EecpPage() {
                   )}
                 </div>
               </div>
+
+              {activeTreatment.status === 'Discontinued' && (
+                <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 font-medium">
+                  This treatment package is Discontinued. Recording or modifying sessions is disabled.
+                </div>
+              )}
 
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
@@ -561,9 +573,10 @@ export function EecpPage() {
                   <tbody className="divide-y divide-slate-100">
                     {activeSessions.map((ses) => {
                       const canEdit =
-                        ses.status === 'Completed'
+                        activeTreatment.status !== 'Discontinued' &&
+                        (ses.status === 'Completed'
                           ? can('eecp.correct_session')
-                          : can('eecp.complete_session');
+                          : can('eecp.complete_session'));
                       return (
                         <tr key={ses.id} className="hover:bg-slate-50/70">
                           <td className="py-2.5 px-3 font-mono font-bold text-slate-900 tabular-nums">
@@ -635,11 +648,16 @@ export function EecpPage() {
               <h3 className="font-display text-base font-bold text-slate-900">
                 Create 35-Session EECP Package
               </h3>
-              <button type="button" onClick={() => setShowNewTreatment(false)} className="p-1 text-slate-400 hover:text-slate-700">
+              <button type="button" onClick={() => { setShowNewTreatment(false); setModalError(''); }} className="p-1 text-slate-400 hover:text-slate-700">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <form onSubmit={handleCreateTreatment} className="p-5 space-y-4 text-xs">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Patient *</label>
                 <select
@@ -723,7 +741,7 @@ export function EecpPage() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowNewTreatment(false)}
+                  onClick={() => { setShowNewTreatment(false); setModalError(''); }}
                   className="px-4 py-2 border border-slate-300 rounded-lg font-medium text-slate-700"
                 >
                   Cancel
@@ -755,6 +773,7 @@ export function EecpPage() {
                 onClick={() => {
                   setShowSessionModal(false);
                   setEditingSession(null);
+                  setModalError('');
                 }}
                 className="p-1 text-slate-400 hover:text-slate-700"
               >
@@ -762,6 +781,11 @@ export function EecpPage() {
               </button>
             </div>
             <form onSubmit={handleSaveSession} className="p-5 space-y-4 text-xs">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Session # (1–35)</label>
@@ -961,6 +985,7 @@ export function EecpPage() {
                   onClick={() => {
                     setShowSessionModal(false);
                     setEditingSession(null);
+                    setModalError('');
                   }}
                   className="px-4 py-2 border border-slate-300 rounded-lg font-medium text-slate-700"
                 >

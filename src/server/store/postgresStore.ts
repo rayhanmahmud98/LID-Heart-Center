@@ -954,9 +954,15 @@ export class PostgresRepository implements IClinicRepository {
       },
       updateSeminarRegistration: async (r) => {
         await client.query(
-          `UPDATE seminar_registrations SET attendance_status=$2, lead_status=$3, follow_up_date=$4, follow_up_notes=$5, assigned_staff_id=$6, converted_patient_id=$7, converted_at=$8, converted_by=$9 WHERE id=$1`,
+          `UPDATE seminar_registrations SET full_name=$2, phone=$3, age=$4, gender=$5, area_thana=$6, reported_heart_condition=$7, attendance_status=$8, lead_status=$9, follow_up_date=$10, follow_up_notes=$11, assigned_staff_id=$12, converted_patient_id=$13, converted_at=$14, converted_by=$15 WHERE id=$1`,
           [
             r.id,
+            r.fullName,
+            r.phone,
+            r.age,
+            r.gender,
+            r.areaThana,
+            r.reportedHeartCondition,
             r.attendanceStatus,
             r.leadStatus,
             r.followUpDate,
@@ -994,6 +1000,11 @@ export class PostgresRepository implements IClinicRepository {
         );
       },
 
+      acquirePatientPhoneLock: async (normalizedPhone) => {
+        await client.query("SELECT pg_advisory_xact_lock(hashtext('patient_phone:' || $1))", [
+          normalizedPhone,
+        ]);
+      },
       listPatients: async () => {
         const { rows } = await client.query(
           `SELECT p.*, st.name AS assigned_doctor_name
@@ -1526,6 +1537,9 @@ export class PostgresRepository implements IClinicRepository {
           ],
         );
       },
+      deleteBankProvider: async (id) => {
+        await client.query('DELETE FROM bank_providers WHERE id=$1', [id]);
+      },
 
       listMfsProviders: async () => {
         const { rows } = await client.query('SELECT * FROM mfs_providers ORDER BY created_at DESC');
@@ -1585,6 +1599,9 @@ export class PostgresRepository implements IClinicRepository {
           `UPDATE mfs_providers SET provider_name=$2, account_name=$3, masked_account_number=$4, account_last4=$5, account_type=$6, status=$7, notes=$8 WHERE id=$1`,
           [m.id, m.providerName, m.accountName, m.maskedAccountNumber, m.accountLast4, m.accountType, m.status, m.notes],
         );
+      },
+      deleteMfsProvider: async (id) => {
+        await client.query('DELETE FROM mfs_providers WHERE id=$1', [id]);
       },
 
       listPayments: async () => {

@@ -10,7 +10,10 @@ router.get('/', requireAuth, requirePermission('audit.view', 'AuditLogs'), async
     const q = String(req.query.q ?? '').trim().toLowerCase();
     const moduleFilter = String(req.query.module ?? '').trim();
     const actionFilter = String(req.query.action ?? '').trim();
-    const resultFilter = String(req.query.result ?? '').trim();
+    const resultFilter = String(
+      req.query.result ??
+        (req.query.success === 'false' ? 'FAILURE' : req.query.success === 'true' ? 'SUCCESS' : ''),
+    ).trim();
     const dateFrom = String(req.query.from ?? '').trim();
     const dateTo = String(req.query.to ?? '').trim();
 

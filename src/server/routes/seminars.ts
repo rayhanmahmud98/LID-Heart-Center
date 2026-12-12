@@ -11,7 +11,7 @@ import {
 } from '../middleware/auth.ts';
 import { getRepository } from '../store/index.ts';
 import { getDhakaYear, nextSequenceFromCodes } from '../../shared/date.ts';
-import { seminarCreateSchema, seminarRegistrationSchema } from '../../shared/validation.ts';
+import { bdPhoneRegex, normalizeBdPhone, seminarCreateSchema, seminarRegistrationSchema } from '../../shared/validation.ts';
 
 const router = Router();
 
@@ -31,6 +31,12 @@ const leadUpdateSchema = z.object({
   followUpNotes: z.string().max(500).optional(),
   assignedStaffId: z.string().nullable().optional(),
   activityNote: z.string().max(400).optional(),
+  fullName: z.string().trim().min(2, 'Full name is required').max(140).optional(),
+  phone: z.string().trim().regex(bdPhoneRegex, 'Enter a valid Bangladesh phone (e.g., 017XXXXXXXX)').optional(),
+  age: z.coerce.number().int().min(12, 'Minimum age 12').max(115, 'Maximum age 115').optional(),
+  gender: z.enum(['Male', 'Female', 'Other', 'Not Collected']).optional(),
+  areaThana: z.string().trim().min(2, 'Area/Thana is required').max(100).optional(),
+  reportedHeartCondition: z.string().trim().max(300).optional(),
 });
 
 const convertLeadSchema = z.object({
@@ -171,12 +177,13 @@ router.post(
         const seminar = await tx.findSeminarById(parsed.data.seminarId);
         if (!seminar) throw new Error('Selected seminar does not exist.');
 
+        const normalizedPhone = normalizeBdPhone(parsed.data.phone);
         const allRegs = await tx.listSeminarRegistrations();
         const duplicate = allRegs.find(
-          (r) => r.seminarId === parsed.data.seminarId && r.phone === parsed.data.phone,
+          (r) => r.seminarId === parsed.data.seminarId && normalizeBdPhone(r.phone) === normalizedPhone,
         );
         if (duplicate) {
-          throw new Error(`Phone ${parsed.data.phone} is already registered for ${seminar.title}.`);
+          throw new Error(`Phone ${normalizedPhone} is already registered for ${seminar.title}.`);
         }
 
         const staffMember = parsed.data.assignedStaffId
@@ -192,7 +199,7 @@ router.post(
           registrationCode: `SEM-REG-${regSeq}`,
           seminarId: parsed.data.seminarId,
           fullName: parsed.data.fullName,
-          phone: parsed.data.phone,
+          phone: normalizedPhone,
           age: parsed.data.age,
           gender: parsed.data.gender,
           areaThana: parsed.data.areaThana,
@@ -263,6 +270,31 @@ router.patch(
           throw new Error('Converted leads cannot revert status once linked to a patient.');
         }
 
+        const hasDemographicChange =
+          parsed.data.fullName !== undefined ||
+          parsed.data.phone !== undefined ||
+          parsed.data.age !== undefined ||
+          parsed.data.gender !== undefined ||
+          parsed.data.areaThana !== undefined ||
+          parsed.data.reportedHeartCondition !== undefined;
+        if (reg.convertedPatientId && hasDemographicChange) {
+          throw new Error('Demographic details cannot be edited on a converted lead; update the Patient Profile instead.');
+        }
+
+        const nextPhone = parsed.data.phone !== undefined ? normalizeBdPhone(parsed.data.phone) : reg.phone;
+        if (parsed.data.phone !== undefined) {
+          const allRegs = await tx.listSeminarRegistrations();
+          const dupPhone = allRegs.find(
+            (r) =>
+              r.id !== reg.id &&
+              r.seminarId === reg.seminarId &&
+              normalizeBdPhone(r.phone) === nextPhone,
+          );
+          if (dupPhone) {
+            throw new Error(`Phone ${nextPhone} is already registered for this seminar.`);
+          }
+        }
+
         const staffMember =
           parsed.data.assignedStaffId !== undefined
             ? parsed.data.assignedStaffId
@@ -272,6 +304,12 @@ router.patch(
 
         const next = {
           ...reg,
+          fullName: parsed.data.fullName ?? reg.fullName,
+          phone: nextPhone,
+          age: parsed.data.age ?? reg.age,
+          gender: parsed.data.gender ?? reg.gender,
+          areaThana: parsed.data.areaThana ?? reg.areaThana,
+          reportedHeartCondition: parsed.data.reportedHeartCondition ?? reg.reportedHeartCondition,
           attendanceStatus: parsed.data.attendanceStatus ?? reg.attendanceStatus,
           leadStatus: parsed.data.leadStatus ?? reg.leadStatus,
           followUpDate:
@@ -343,11 +381,13 @@ router.post(
           throw new Error('This lead has already been converted to a patient record.');
         }
 
+        const normalizedPhone = normalizeBdPhone(reg.phone);
+        await tx.acquirePatientPhoneLock(normalizedPhone);
         const existingPatients = await tx.listPatients();
-        const duplicatePhone = existingPatients.find((p) => p.phone === reg.phone);
+        const duplicatePhone = existingPatients.find((p) => normalizeBdPhone(p.phone) === normalizedPhone);
         if (duplicatePhone) {
           throw new Error(
-            `Duplicate patient prevented: ${duplicatePhone.fullName} (${duplicatePhone.patientCode}) already uses phone ${reg.phone}.`,
+            `Duplicate patient prevented: ${duplicatePhone.fullName} (${duplicatePhone.patientCode}) already uses phone ${normalizedPhone}.`,
           );
         }
 
@@ -366,7 +406,7 @@ router.post(
           id: `pat-${crypto.randomUUID().slice(0, 8)}`,
           patientCode: `${settings.patientIdPrefix}-${patSeq}`,
           fullName: reg.fullName,
-          phone: reg.phone,
+          phone: normalizedPhone,
           dateOfBirth: null,
           age: reg.age,
           gender:

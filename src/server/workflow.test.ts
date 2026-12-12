@@ -465,10 +465,9 @@ test('HTTP API workflows enforce RBAC, Main Admin guard, EECP integrity, payment
     );
     assert.equal(goodReset.status, 200);
 
-    // 10. Non-backup role does not receive backup history on GET /api/settings, while Main Admin does
+    // 10. Non-settings role receives 403 on GET /api/settings (logged to audit), while Main Admin gets backups
     const settingsRec = await api('/api/settings', {}, recToken);
-    assert.equal(settingsRec.status, 200);
-    assert.deepEqual(settingsRec.data.backups, []);
+    assert.equal(settingsRec.status, 403);
 
     const settingsMain = await api('/api/settings', {}, mainToken);
     assert.equal(settingsMain.status, 200);
@@ -751,3 +750,346 @@ test('PostgresRepository SQL layer acquires init/appointment locks, rolls back o
     /SHA-256 checksum mismatch/,
   );
 });
+
+test('Regression suite for DEF-01 through DEF-09 security, workflow, validation, and RBAC fixes', async () => {
+  const repo = new MemoryPreviewRepository();
+  setRepositoryForTesting(repo);
+  const app = createApiApp({ disableRateLimit: true });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    async function api(route: string, opts: RequestInit = {}, token?: string) {
+      const headers = new Headers(opts.headers);
+      if (!headers.has('Content-Type') && opts.body) {
+        headers.set('Content-Type', 'application/json');
+      }
+      if (token) {
+        headers.set('Authorization', `Bearer ${token}`);
+      }
+      const res = await fetch(`${baseUrl}${route}`, { ...opts, headers });
+      const data = (await res.json()) as Record<string, any>;
+      return { status: res.status, data };
+    }
+
+    const demoLogin = async (userId: string) => {
+      const res = await api('/api/auth/demo-login', {
+        method: 'POST',
+        body: JSON.stringify({ userId }),
+      });
+      assert.equal(res.status, 200);
+      return res.data.token as string;
+    };
+
+    const mainToken = await demoLogin('usr-main-1');
+    const sysToken = await demoLogin('usr-sys-1');
+    const mgrToken = await demoLogin('usr-mgr-1');
+    const recToken = await demoLogin('usr-rec-1');
+    const accToken = await demoLogin('usr-acc-1');
+
+    // DEF-01: Blocked Main Admin mutations & unauthorized SYSTEM_ADMIN creation persist in audit logs
+    const blockPatchMain = await api(
+      '/api/admin/users/usr-main-1',
+      { method: 'PATCH', body: JSON.stringify({ status: 'Inactive', role: 'RECEPTIONIST', permissions: ['dashboard.view'] }) },
+      sysToken,
+    );
+    assert.equal(blockPatchMain.status, 403);
+
+    const blockDeleteMain = await api('/api/admin/users/usr-main-1', { method: 'DELETE' }, sysToken);
+    assert.equal(blockDeleteMain.status, 403);
+
+    const blockResetMain = await api(
+      '/api/admin/users/usr-main-1/reset-password',
+      { method: 'POST', body: JSON.stringify({ newPassword: 'AttemptReset#99' }) },
+      sysToken,
+    );
+    assert.equal(blockResetMain.status, 403);
+
+    const blockCreateSys = await api(
+      '/api/admin/users',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Rogue Admin',
+          email: 'rogue@lidheartcenter.com',
+          phone: '01799000123',
+          role: 'SYSTEM_ADMIN',
+          password: 'RoguePassword#1',
+        }),
+      },
+      sysToken,
+    );
+    assert.equal(blockCreateSys.status, 403);
+
+    const usersAfterGuards = await api('/api/admin/users', {}, mainToken);
+    const mainUser = usersAfterGuards.data.users.find((u: any) => u.id === 'usr-main-1');
+    assert.equal(mainUser.status, 'Active');
+    assert.equal(mainUser.role, 'MAIN_ADMIN');
+    assert.ok(mainUser.permissions.includes('demo.reset'));
+
+    const failureLogs = await api('/api/audit-logs?result=FAILURE', {}, mainToken);
+    assert.equal(failureLogs.status, 200);
+    const mainGuardEvents = failureLogs.data.logs.filter(
+      (l: any) => l.action === 'MAIN_ADMIN_PROTECTION_BLOCKED' && l.recordId === 'usr-main-1',
+    );
+    assert.ok(mainGuardEvents.length >= 3, 'Expected all 3 Main Admin block attempts persisted in failure audit logs');
+    assert.ok(
+      failureLogs.data.logs.some(
+        (l: any) => l.action === 'ACCESS_DENIED' && l.recordId === 'new_system_admin',
+      ),
+      'Expected unauthorized SYSTEM_ADMIN creation block persisted in failure audit logs',
+    );
+
+    // DEF-02: Discontinued EECP treatment blocks both POST and PATCH on sessions
+    const discStatus = await api(
+      '/api/eecp/treatments/trt-5/status',
+      { method: 'PATCH', body: JSON.stringify({ status: 'Discontinued' }) },
+      mainToken,
+    );
+    assert.equal(discStatus.status, 200);
+
+    const eecpSnapshot = await api('/api/eecp', {}, mainToken);
+    const trt5ScheduledSes = eecpSnapshot.data.sessions.find(
+      (s: any) => s.treatmentId === 'trt-5' && s.status !== 'Completed',
+    );
+    assert.ok(trt5ScheduledSes);
+
+    const patchDiscSes = await api(
+      `/api/eecp/sessions/${trt5ScheduledSes.id}`,
+      { method: 'PATCH', body: JSON.stringify({ status: 'Completed', preBp: '125/80', postBp: '118/76', dsRatio: '1.22' }) },
+      mainToken,
+    );
+    assert.equal(patchDiscSes.status, 409);
+    assert.match(patchDiscSes.data.error, /Discontinued/);
+
+    const postDiscSes = await api(
+      '/api/eecp/sessions',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          treatmentId: 'trt-5',
+          sessionNumber: 12,
+          sessionDate: getDhakaDateIso(0),
+          startTime: '12:00',
+          endTime: '13:00',
+          machineId: 'mch-2',
+          status: 'Completed',
+        }),
+      },
+      mainToken,
+    );
+    assert.equal(postDiscSes.status, 409);
+    assert.match(postDiscSes.data.error, /Discontinued/);
+
+    // DEF-04: Rejected expense can be edited & resubmitted back to Pending Approval, then approved
+    const rejExp = await api(
+      '/api/expenses/exp-4/reject',
+      { method: 'POST', body: JSON.stringify({ reason: 'Missing supplier invoice reference' }) },
+      accToken,
+    );
+    assert.equal(rejExp.status, 200);
+    assert.equal(rejExp.data.expense.status, 'Rejected');
+
+    const resubmitExp = await api(
+      '/api/expenses/exp-4',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ reference: 'CSM-7741-INV', amountBdt: 6200 }),
+      },
+      mgrToken,
+    );
+    assert.equal(resubmitExp.status, 200);
+    assert.equal(resubmitExp.data.expense.status, 'Pending Approval');
+    assert.equal(resubmitExp.data.expense.rejectionReason, '');
+
+    const approveResubmitted = await api('/api/expenses/exp-4/approve', { method: 'POST' }, accToken);
+    assert.equal(approveResubmitted.status, 200);
+    assert.equal(approveResubmitted.data.expense.status, 'Approved');
+
+    // DEF-05: Normalized BD phone duplicate check on Patient PATCH & Seminar registrations
+    const dupPhonePatch = await api(
+      '/api/patients/pat-1',
+      { method: 'PATCH', body: JSON.stringify({ phone: '+8801819880102' }) }, // matches pat-2 01819880102
+      mainToken,
+    );
+    assert.equal(dupPhonePatch.status, 409);
+    assert.match(dupPhonePatch.data.error, /already uses phone/);
+
+    const ownPhonePatch = await api(
+      '/api/patients/pat-1',
+      { method: 'PATCH', body: JSON.stringify({ phone: '+8801711880101', assignedDoctorId: 'stf-2' }) },
+      mainToken,
+    );
+    assert.equal(ownPhonePatch.status, 200);
+    assert.equal(ownPhonePatch.data.patient.phone, '01711880101');
+    assert.equal(ownPhonePatch.data.patient.assignedDoctorId, 'stf-2');
+
+    // DEF-06: Receptionist cannot bypass cash verification with confirmCashImmediately; Accountant can
+    const today = getDhakaDateIso(0);
+    const recCashPay = await api(
+      '/api/payments',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          patientId: 'pat-4',
+          treatmentId: 'trt-5',
+          paymentDatetime: `${today}T13:00`,
+          amountBdt: 4000,
+          paymentMethod: 'Cash',
+          confirmCashImmediately: true,
+          remarks: 'Receptionist cash test',
+        }),
+      },
+      recToken,
+    );
+    assert.equal(recCashPay.status, 201);
+    assert.equal(recCashPay.data.payment.verificationStatus, 'Pending Verification');
+
+    const accCashPay = await api(
+      '/api/payments',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          patientId: 'pat-4',
+          treatmentId: 'trt-5',
+          paymentDatetime: `${today}T13:05`,
+          amountBdt: 4000,
+          paymentMethod: 'Cash',
+          confirmCashImmediately: true,
+          remarks: 'Accountant verified cash',
+        }),
+      },
+      accToken,
+    );
+    assert.equal(accCashPay.status, 201);
+    assert.equal(accCashPay.data.payment.verificationStatus, 'Verified');
+
+    // DEF-07: CLINIC_MANAGER POST /api/admin/staff strips salaryPaisa from response
+    const mgrStaffCreate = await api(
+      '/api/admin/staff',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Ariful Islam',
+          phone: '01799112233',
+          email: '',
+          department: 'Front Desk',
+          designation: 'Desk Officer',
+          joiningDate: today,
+          employmentStatus: 'Active',
+          salaryBdt: 25000,
+        }),
+      },
+      mgrToken,
+    );
+    assert.equal(mgrStaffCreate.status, 201);
+    assert.equal(mgrStaffCreate.data.staff.salaryPaisa, undefined);
+
+    // DEF-08: Session revocation on user deactivation and password change
+    const createTempUser = await api(
+      '/api/admin/users',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Temp Operator',
+          email: 'tempop@lidheartcenter.com',
+          phone: '01799223344',
+          role: 'EECP_OPERATOR',
+          password: 'TempPassword#1',
+        }),
+      },
+      mainToken,
+    );
+    assert.equal(createTempUser.status, 201);
+    const tempUserId = createTempUser.data.user.id as string;
+
+    const tempLogin1 = await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'tempop@lidheartcenter.com', password: 'TempPassword#1' }),
+    });
+    assert.equal(tempLogin1.status, 200);
+    const tempToken1 = tempLogin1.data.token as string;
+
+    // Change password -> revokes prior token tempToken1
+    const chgPw = await api(
+      '/api/auth/change-password',
+      {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword: 'TempPassword#1', newPassword: 'TempPassword#2' }),
+      },
+      tempToken1,
+    );
+    assert.equal(chgPw.status, 200);
+    const meAfterPw = await api('/api/auth/me', {}, tempToken1);
+    assert.equal(meAfterPw.status, 401);
+
+    // Login again with new password, then deactivate user -> revokes tempToken2
+    const tempLogin2 = await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'tempop@lidheartcenter.com', password: 'TempPassword#2' }),
+    });
+    assert.equal(tempLogin2.status, 200);
+    const tempToken2 = tempLogin2.data.token as string;
+
+    const deactivateTemp = await api(`/api/admin/users/${tempUserId}`, { method: 'DELETE' }, mainToken);
+    assert.equal(deactivateTemp.status, 200);
+    const meAfterDeactivate = await api('/api/auth/me', {}, tempToken2);
+    assert.equal(meAfterDeactivate.status, 401);
+
+    // DEF-09: Seminar unconverted attendee demographic update, unused vs referenced provider delete, settings RBAC, audit date filter
+    const updateUnconvertedLead = await api(
+      '/api/seminars/registrations/reg-3',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          fullName: 'Rafiqul Alam Updated',
+          areaThana: 'Nasirabad',
+          activityNote: 'Verified corrected area during call',
+        }),
+      },
+      recToken,
+    );
+    assert.equal(updateUnconvertedLead.status, 200);
+    assert.equal(updateUnconvertedLead.data.registration.fullName, 'Rafiqul Alam Updated');
+
+    const blockConvertedLeadEdit = await api(
+      '/api/seminars/registrations/reg-1',
+      { method: 'PATCH', body: JSON.stringify({ fullName: 'Blocked Change' }) },
+      recToken,
+    );
+    assert.equal(blockConvertedLeadEdit.status, 400);
+
+    // Unused providers (bnk-3, mfs-4) delete -> 200; referenced providers (bnk-1, mfs-1) delete -> 409
+    const delUnusedBank = await api('/api/providers/banks/bnk-3', { method: 'DELETE' }, mainToken);
+    assert.equal(delUnusedBank.status, 200);
+    const delUsedBank = await api('/api/providers/banks/bnk-1', { method: 'DELETE' }, mainToken);
+    assert.equal(delUsedBank.status, 409);
+
+    const delUnusedMfs = await api('/api/providers/mfs/mfs-4', { method: 'DELETE' }, mainToken);
+    assert.equal(delUnusedMfs.status, 200);
+    const delUsedMfs = await api('/api/providers/mfs/mfs-1', { method: 'DELETE' }, mainToken);
+    assert.equal(delUsedMfs.status, 409);
+
+    // GET /api/settings RBAC logs denial
+    const recSettingsDenied = await api('/api/settings', {}, recToken);
+    assert.equal(recSettingsDenied.status, 403);
+
+    // Audit date filter from..to
+    const datedAudit = await api(`/api/audit-logs?from=${today}&to=${today}`, {}, mainToken);
+    assert.equal(datedAudit.status, 200);
+    assert.ok(datedAudit.data.logs.every((l: any) => l.timestamp.slice(0, 10) === today));
+    assert.ok(
+      datedAudit.data.logs.some((l: any) => l.action === 'ACCESS_DENIED' && l.module === 'Settings'),
+    );
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve())),
+    );
+    setRepositoryForTesting(null);
+  }
+});
+

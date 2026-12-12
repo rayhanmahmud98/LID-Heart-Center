@@ -22,6 +22,7 @@ import {
   nextSequenceFromCodes,
 } from './date.ts';
 import { validateAppointmentSlot } from './scheduling.ts';
+import { normalizeBdPhone } from './validation.ts';
 import type { Appointment, EecpSession, UserRecord } from './types.ts';
 
 test('money arithmetic uses exact integer paisa without float drift', () => {
@@ -249,3 +250,11 @@ test('Dhaka date formatting and non-monotonic code sequence helpers handle gaps 
     9,
   );
 });
+
+test('Bangladesh phone normalization canonicalizes +880, 880, spaced, and 01X formats', () => {
+  assert.equal(normalizeBdPhone('01711880101'), '01711880101');
+  assert.equal(normalizeBdPhone('+8801711880101'), '01711880101');
+  assert.equal(normalizeBdPhone('8801711880101'), '01711880101');
+  assert.equal(normalizeBdPhone(' +880 1711-880101 '), '01711880101');
+});
+

@@ -43,6 +43,7 @@ export function AppointmentsPage() {
   const [data, setData] = useState<AppointmentsPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [feedback, setFeedback] = useState('');
 
   const [viewMode, setViewMode] = useState<ViewMode>('daily');
@@ -89,6 +90,7 @@ export function AppointmentsPage() {
     const firstDoc = data?.staff.find((s) => s.designation.toLowerCase().includes('cardiologist'));
 
     setEditingAppointment(null);
+    setModalError('');
     setBookForm({
       patientId: firstPatient?.id ?? '',
       treatmentId: firstTrt?.id ?? '',
@@ -109,6 +111,7 @@ export function AppointmentsPage() {
     const [eh, em] = apt.endTime.split(':').map(Number);
     const diff = (eh * 60 + em) - (sh * 60 + sm);
     setEditingAppointment(apt);
+    setModalError('');
     setBookForm({
       patientId: apt.patientId,
       treatmentId: apt.treatmentId ?? '',
@@ -126,7 +129,7 @@ export function AppointmentsPage() {
 
   const handleBook = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     setFeedback('');
     try {
       if (editingAppointment) {
@@ -171,7 +174,7 @@ export function AppointmentsPage() {
       }
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Scheduling conflict detected.');
+      setModalError(err instanceof Error ? err.message : 'Scheduling conflict detected.');
     }
   };
 
@@ -529,6 +532,7 @@ export function AppointmentsPage() {
                 onClick={() => {
                   setShowBookModal(false);
                   setEditingAppointment(null);
+                  setModalError('');
                 }}
                 className="p-1 text-slate-400 hover:text-slate-700"
               >
@@ -536,6 +540,11 @@ export function AppointmentsPage() {
               </button>
             </div>
             <form onSubmit={handleBook} className="p-5 space-y-4 text-xs">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Patient *</label>
                 <select
@@ -702,6 +711,7 @@ export function AppointmentsPage() {
                   onClick={() => {
                     setShowBookModal(false);
                     setEditingAppointment(null);
+                    setModalError('');
                   }}
                   className="px-4 py-2 border border-slate-300 rounded-lg font-medium text-slate-700"
                 >

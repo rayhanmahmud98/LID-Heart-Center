@@ -19,8 +19,16 @@ import {
   hasPermission,
   ROLE_DEFAULT_PERMISSIONS,
 } from '../../shared/rbac.ts';
-import type { PermissionKey } from '../../shared/types.ts';
+import type { AuditLog, PermissionKey } from '../../shared/types.ts';
 import { staffCreateSchema, userCreateSchema } from '../../shared/validation.ts';
+
+class GuardBlockedError extends Error {
+  auditEvent: AuditLog;
+  constructor(message: string, auditEvent: AuditLog) {
+    super(message);
+    this.auditEvent = auditEvent;
+  }
+}
 
 const router = Router();
 
@@ -110,6 +118,12 @@ router.post('/staff', requireAuth, requirePermission('staff.manage', 'Staff'), a
       );
       return profile;
     });
+    const canViewSalary = hasPermission(actor, 'staff.view_salary');
+    if (!canViewSalary) {
+      const { salaryPaisa: _hidden, ...safe } = created;
+      res.status(201).json({ staff: safe });
+      return;
+    }
     res.status(201).json({ staff: created });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create staff profile.' });
@@ -220,7 +234,21 @@ router.post('/users', requireAuth, requirePermission('users.manage', 'Administra
         !actor.isMainAdmin &&
         !hasPermission(actor, 'admin.manage_system_admins')
       ) {
-        throw new Error('Forbidden: Only the Main Admin can create System Admin accounts.');
+        const msg = 'Forbidden: Only the Main Admin can create System Admin accounts.';
+        throw new GuardBlockedError(
+          msg,
+          buildAuditLog({
+            user: actor,
+            action: 'ACCESS_DENIED',
+            module: 'Administration',
+            recordType: 'User',
+            recordId: 'new_system_admin',
+            description: `Blocked unauthorized attempt to create System Admin account (${parsed.data.email}).`,
+            success: false,
+            reason: msg,
+            ipAddress: getClientIp(req),
+          }),
+        );
       }
 
       const existing = await tx.listUsers();
@@ -262,6 +290,9 @@ router.post('/users', requireAuth, requirePermission('users.manage', 'Administra
     });
     res.status(201).json({ user: created });
   } catch (err) {
+    if (err instanceof GuardBlockedError) {
+      await repo.appendAuditLog(err.auditEvent);
+    }
     const msg = err instanceof Error ? err.message : 'Unable to create user.';
     res.status(msg.startsWith('Forbidden') ? 403 : 400).json({ error: msg });
   }
@@ -299,7 +330,9 @@ router.patch('/users/:id', requireAuth, requirePermission('users.manage', 'Admin
           nextPermissions: validPermissions,
         });
       } catch (guardErr) {
-        await tx.insertAuditLog(
+        const reason = guardErr instanceof Error ? guardErr.message : 'Protected account';
+        throw new GuardBlockedError(
+          reason,
           buildAuditLog({
             user: actor,
             action: 'MAIN_ADMIN_PROTECTION_BLOCKED',
@@ -308,11 +341,10 @@ router.patch('/users/:id', requireAuth, requirePermission('users.manage', 'Admin
             recordId: target.id,
             description: `Blocked unauthorized modification attempt on ${target.name} (${target.role}).`,
             success: false,
-            reason: guardErr instanceof Error ? guardErr.message : 'Protected account',
+            reason,
             ipAddress: getClientIp(req),
           }),
         );
-        throw guardErr;
       }
 
       const nextRole = parsed.data.role ?? target.role;
@@ -353,6 +385,9 @@ router.patch('/users/:id', requireAuth, requirePermission('users.manage', 'Admin
 
     res.json({ user: updated });
   } catch (err) {
+    if (err instanceof GuardBlockedError) {
+      await repo.appendAuditLog(err.auditEvent);
+    }
     const msg = err instanceof Error ? err.message : 'Unable to update user.';
     res.status(msg.startsWith('Forbidden') ? 403 : 400).json({ error: msg });
   }
@@ -373,7 +408,21 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.m
       const target = await tx.findUserById(String(req.params.id));
       if (!target) throw new Error('User not found.');
       if (target.isMainAdmin && !actor.isMainAdmin) {
-        throw new Error('Forbidden: Only the Main Admin can reset the Main Admin password.');
+        const msg = 'Forbidden: Only the Main Admin can reset the Main Admin password.';
+        throw new GuardBlockedError(
+          msg,
+          buildAuditLog({
+            user: actor,
+            action: 'MAIN_ADMIN_PROTECTION_BLOCKED',
+            module: 'Administration',
+            recordType: 'User',
+            recordId: target.id,
+            description: `Blocked unauthorized password reset attempt on ${target.name} (${target.role}).`,
+            success: false,
+            reason: msg,
+            ipAddress: getClientIp(req),
+          }),
+        );
       }
       await tx.updateUser({ ...target, passwordHash: hashPassword(parsed.data.newPassword) });
       await tx.insertAuditLog(
@@ -392,6 +441,9 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.m
     await repo.revokeUserSessions(String(req.params.id));
     res.json({ ok: true });
   } catch (err) {
+    if (err instanceof GuardBlockedError) {
+      await repo.appendAuditLog(err.auditEvent);
+    }
     const msg = err instanceof Error ? err.message : 'Unable to reset password.';
     res.status(msg.startsWith('Forbidden') ? 403 : 400).json({ error: msg });
   }
@@ -405,12 +457,30 @@ router.delete('/users/:id', requireAuth, requirePermission('users.manage', 'Admi
       const target = await tx.findUserById(String(req.params.id));
       if (!target) throw new Error('User not found.');
       const allUsers = await tx.listUsers();
-      assertUserModificationAllowed({
-        actor,
-        target,
-        allUsers,
-        isDelete: true,
-      });
+      try {
+        assertUserModificationAllowed({
+          actor,
+          target,
+          allUsers,
+          isDelete: true,
+        });
+      } catch (guardErr) {
+        const reason = guardErr instanceof Error ? guardErr.message : 'Protected account';
+        throw new GuardBlockedError(
+          reason,
+          buildAuditLog({
+            user: actor,
+            action: 'MAIN_ADMIN_PROTECTION_BLOCKED',
+            module: 'Administration',
+            recordType: 'User',
+            recordId: target.id,
+            description: `Blocked unauthorized deletion/deactivation attempt on ${target.name} (${target.role}).`,
+            success: false,
+            reason,
+            ipAddress: getClientIp(req),
+          }),
+        );
+      }
       await tx.updateUser({ ...target, status: 'Inactive' });
       await tx.insertAuditLog(
         buildAuditLog({
@@ -425,8 +495,12 @@ router.delete('/users/:id', requireAuth, requirePermission('users.manage', 'Admi
         }),
       );
     });
+    await repo.revokeUserSessions(String(req.params.id));
     res.json({ ok: true });
   } catch (err) {
+    if (err instanceof GuardBlockedError) {
+      await repo.appendAuditLog(err.auditEvent);
+    }
     const msg = err instanceof Error ? err.message : 'Unable to delete user.';
     res.status(msg.startsWith('Forbidden') ? 403 : 400).json({ error: msg });
   }

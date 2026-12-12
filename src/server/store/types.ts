@@ -108,6 +108,7 @@ export interface IClinicTx {
   listLeadActivities(registrationId?: string): Promise<SeminarLeadActivity[]>;
   insertLeadActivity(act: SeminarLeadActivity): Promise<void>;
 
+  acquirePatientPhoneLock(normalizedPhone: string): Promise<void>;
   listPatients(): Promise<Patient[]>;
   findPatientById(id: string): Promise<Patient | null>;
   insertPatient(patient: Patient): Promise<void>;
@@ -133,11 +134,13 @@ export interface IClinicTx {
   findBankProviderById(id: string): Promise<BankProvider | null>;
   insertBankProvider(provider: BankProvider): Promise<void>;
   updateBankProvider(provider: BankProvider): Promise<void>;
+  deleteBankProvider(id: string): Promise<void>;
 
   listMfsProviders(): Promise<MfsProvider[]>;
   findMfsProviderById(id: string): Promise<MfsProvider | null>;
   insertMfsProvider(provider: MfsProvider): Promise<void>;
   updateMfsProvider(provider: MfsProvider): Promise<void>;
+  deleteMfsProvider(id: string): Promise<void>;
 
   listPayments(): Promise<Payment[]>;
   findPaymentById(id: string): Promise<Payment | null>;

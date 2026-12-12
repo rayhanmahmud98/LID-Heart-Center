@@ -2,6 +2,17 @@ import { z } from 'zod';
 
 export const bdPhoneRegex = /^(\+?88)?01[3-9]\d{8}$/;
 
+export function normalizeBdPhone(raw: string): string {
+  const cleaned = raw.trim().replace(/[\s()-]+/g, '');
+  if (/^\+8801[3-9]\d{8}$/.test(cleaned)) {
+    return cleaned.slice(3);
+  }
+  if (/^8801[3-9]\d{8}$/.test(cleaned)) {
+    return cleaned.slice(2);
+  }
+  return cleaned;
+}
+
 export const loginSchema = z.object({
   email: z.string().trim().email('Enter a valid email address'),
   password: z.string().min(6, 'Password must be at least 6 characters'),

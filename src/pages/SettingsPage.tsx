@@ -17,9 +17,11 @@ interface SettingsPayload {
 }
 
 export function SettingsPage() {
-  const { can, refreshBootstrap } = useAuth();
+  const { can, refreshBootstrap, storageStatus } = useAuth();
+  const canAccessSettings =
+    can('settings.manage') || can('backup.manage') || can('demo.reset');
   const [data, setData] = useState<SettingsPayload | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(canAccessSettings);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [restorePhrase, setRestorePhrase] = useState('');
@@ -43,6 +45,10 @@ export function SettingsPage() {
   });
 
   const load = async () => {
+    if (!canAccessSettings) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
@@ -73,7 +79,7 @@ export function SettingsPage() {
 
   useEffect(() => {
     void load();
-  }, []);
+  }, [canAccessSettings]);
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault();
@@ -152,7 +158,8 @@ export function SettingsPage() {
     return <div className="p-8 text-sm text-slate-500">Loading clinic settings &amp; backup status...</div>;
   }
 
-  const isPg = data?.storageStatus.mode === 'postgresql';
+  const effectiveStorage = data?.storageStatus ?? storageStatus;
+  const isPg = effectiveStorage?.mode === 'postgresql';
 
   return (
     <div className="space-y-6">
@@ -180,7 +187,7 @@ export function SettingsPage() {
               </span>
             </h2>
             <p className="text-xs text-slate-700 leading-relaxed">
-              {data?.storageStatus.notice}
+              {effectiveStorage?.notice}
             </p>
             {!isPg && (
               <p className="text-xs text-slate-700">
@@ -189,12 +196,19 @@ export function SettingsPage() {
             )}
           </div>
           <span className="text-xs font-mono font-bold px-2.5 py-1 rounded bg-white border border-slate-200">
-            Env: {data?.settings.environmentMode.toUpperCase()}
+            Env: {(data?.settings.environmentMode ?? effectiveStorage?.environmentMode ?? 'demo').toUpperCase()}
           </span>
         </div>
       </section>
 
+      {!canAccessSettings && (
+        <section className="bg-white border border-slate-200 rounded-xl p-5 text-xs text-slate-700">
+          Administrative permission (<code className="font-mono bg-slate-100 px-1 rounded">settings.manage</code>, <code className="font-mono bg-slate-100 px-1 rounded">backup.manage</code>, or <code className="font-mono bg-slate-100 px-1 rounded">demo.reset</code>) is required to view or modify clinic configuration and database snapshots.
+        </section>
+      )}
+
       {/* Clinic Settings Form */}
+      {canAccessSettings && (
       <section className="bg-white border border-slate-200 rounded-xl p-5">
         <h2 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2 mb-4">
           <Settings className="w-4 h-4 text-[#DC2626]" aria-hidden="true" />
@@ -280,6 +294,7 @@ export function SettingsPage() {
           )}
         </form>
       </section>
+      )}
 
       {/* Backups & Restore */}
       {can('backup.manage') && (

@@ -56,7 +56,7 @@ const NAV_GROUPS: Array<{ heading: string; items: NavItem[] }> = [
       { to: '/staff', label: 'Staff Directory', permission: 'staff.view', icon: UserCog },
       { to: '/admin', label: 'Admin & Hierarchy', permission: 'users.manage', icon: ShieldCheck },
       { to: '/audit-logs', label: 'Audit Logs', permission: 'audit.view', icon: FileText },
-      { to: '/settings', label: 'Settings & Backup', icon: Settings },
+      { to: '/settings', label: 'Settings & Backup', permission: 'settings.manage', icon: Settings },
     ],
   },
 ];
@@ -214,9 +214,11 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span>
               <strong>Preview Sandbox Mode:</strong> PostgreSQL is not connected in this container; data is stored in ephemeral server memory and resets on restart.
             </span>
-            <NavLink to="/settings" className="font-semibold underline hover:text-amber-950 whitespace-nowrap">
-              View Database Setup
-            </NavLink>
+            {can('settings.manage') && (
+              <NavLink to="/settings" className="font-semibold underline hover:text-amber-950 whitespace-nowrap">
+                View Database Setup
+              </NavLink>
+            )}
           </div>
         )}
 

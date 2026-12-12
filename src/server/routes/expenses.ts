@@ -134,6 +134,7 @@ router.patch('/:id', requireAuth, requirePermission('expenses.create', 'Expenses
         throw new Error('Approved expense records cannot be edited or deleted.');
       }
 
+      const wasRejected = existing.status === 'Rejected';
       const next = {
         ...existing,
         expenseDate: parsed.data.expenseDate ?? existing.expenseDate,
@@ -144,18 +145,33 @@ router.patch('/:id', requireAuth, requirePermission('expenses.create', 'Expenses
         paidTo: parsed.data.paidTo ?? existing.paidTo,
         reference: parsed.data.reference ?? existing.reference,
         notes: parsed.data.notes ?? existing.notes,
+        status: wasRejected ? ('Pending Approval' as const) : existing.status,
+        approvedById: wasRejected ? null : existing.approvedById,
+        approvedByName: wasRejected ? null : existing.approvedByName,
+        approvedAt: wasRejected ? null : existing.approvedAt,
+        rejectionReason: wasRejected ? '' : existing.rejectionReason,
       };
       await tx.updateExpense(next);
       await tx.insertAuditLog(
         buildAuditLog({
           user: actor,
-          action: 'EXPENSE_UPDATE',
+          action: wasRejected ? 'EXPENSE_RESUBMIT' : 'EXPENSE_UPDATE',
           module: 'Expenses',
           recordType: 'Expense',
           recordId: existing.id,
-          description: `Updated pending expense ${existing.voucherNumber}.`,
-          previousValues: { amountPaisa: existing.amountPaisa, category: existing.category },
-          newValues: { amountPaisa: next.amountPaisa, category: next.category },
+          description: wasRejected
+            ? `Corrected rejected expense ${existing.voucherNumber} and resubmitted for approval.`
+            : `Updated pending expense ${existing.voucherNumber}.`,
+          previousValues: {
+            amountPaisa: existing.amountPaisa,
+            category: existing.category,
+            status: existing.status,
+          },
+          newValues: {
+            amountPaisa: next.amountPaisa,
+            category: next.category,
+            status: next.status,
+          },
           success: true,
           ipAddress: getClientIp(req),
         }),

@@ -37,6 +37,7 @@ export function ExpensesPage() {
   const [data, setData] = useState<ExpensesPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [feedback, setFeedback] = useState('');
 
   const [query, setQuery] = useState('');
@@ -84,6 +85,7 @@ export function ExpensesPage() {
 
   const openNewModal = () => {
     setEditingExpense(null);
+    setModalError('');
     setForm({
       expenseDate: today,
       category: 'Medical Supplies',
@@ -99,6 +101,7 @@ export function ExpensesPage() {
 
   const openEditModal = (exp: Expense) => {
     setEditingExpense(exp);
+    setModalError('');
     setForm({
       expenseDate: exp.expenseDate,
       category: exp.category,
@@ -114,14 +117,18 @@ export function ExpensesPage() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     try {
       if (editingExpense) {
         await apiFetch(`/api/expenses/${editingExpense.id}`, {
           method: 'PATCH',
           body: JSON.stringify({ ...form, amountBdt: Number(form.amountBdt) }),
         });
-        setFeedback(`Updated pending expense ${editingExpense.voucherNumber}.`);
+        setFeedback(
+          editingExpense.status === 'Rejected'
+            ? `Updated and resubmitted ${editingExpense.voucherNumber} for Approval.`
+            : `Updated pending expense ${editingExpense.voucherNumber}.`,
+        );
       } else {
         const res = await apiFetch<{ expense: Expense }>('/api/expenses', {
           method: 'POST',
@@ -133,7 +140,7 @@ export function ExpensesPage() {
       setEditingExpense(null);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save expense.');
+      setModalError(err instanceof Error ? err.message : 'Unable to save expense.');
     }
   };
 
@@ -151,7 +158,7 @@ export function ExpensesPage() {
   const handleReject = async (e: FormEvent) => {
     e.preventDefault();
     if (!rejectTarget) return;
-    setError('');
+    setModalError('');
     try {
       await apiFetch(`/api/expenses/${rejectTarget.id}/reject`, {
         method: 'POST',
@@ -162,7 +169,7 @@ export function ExpensesPage() {
       setRejectReason('');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reject expense.');
+      setModalError(err instanceof Error ? err.message : 'Unable to reject expense.');
     }
   };
 
@@ -340,7 +347,7 @@ export function ExpensesPage() {
                           onClick={() => openEditModal(exp)}
                           className="px-2 py-1 border border-slate-300 rounded text-slate-700 hover:bg-slate-50"
                         >
-                          Edit
+                          {exp.status === 'Rejected' ? 'Edit & Resubmit' : 'Edit'}
                         </button>
                       )}
                       {exp.status === 'Pending Approval' && can('expenses.approve') && (
@@ -356,6 +363,7 @@ export function ExpensesPage() {
                           <button
                             type="button"
                             onClick={() => {
+                              setModalError('');
                               setRejectTarget(exp);
                               setRejectReason('');
                             }}
@@ -398,9 +406,19 @@ export function ExpensesPage() {
               <h3 className="font-display text-base font-bold text-slate-900">
                 {editingExpense ? `Edit ${editingExpense.voucherNumber}` : 'Record Clinic Expense'}
               </h3>
-              <button type="button" onClick={() => setShowCreateModal(false)}><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => { setShowCreateModal(false); setModalError(''); }}><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={handleSubmit} className="space-y-3">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
+              {editingExpense?.status === 'Rejected' && (
+                <div className="bg-amber-50 border border-amber-200 text-amber-900 px-3 py-2 rounded-lg text-xs">
+                  Saving changes will resubmit this rejected voucher as <strong>Pending Approval</strong>.
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold mb-1">Expense Date *</label>
@@ -438,8 +456,10 @@ export function ExpensesPage() {
                 <input type="text" value={form.reference} onChange={(e) => setForm((f) => ({ ...f, reference: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowCreateModal(false)} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
-                <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">Save Expense</button>
+                <button type="button" onClick={() => { setShowCreateModal(false); setModalError(''); }} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">
+                  {editingExpense?.status === 'Rejected' ? 'Save & Resubmit' : 'Save Expense'}
+                </button>
               </div>
             </form>
           </div>
@@ -452,9 +472,14 @@ export function ExpensesPage() {
           <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-xl p-5 space-y-3 text-xs">
             <h3 className="font-display text-base font-bold text-slate-900">Reject {rejectTarget.voucherNumber}</h3>
             <form onSubmit={handleReject} className="space-y-3">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <textarea rows={3} required minLength={5} value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} placeholder="Rejection reason..." className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setRejectTarget(null)} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button type="button" onClick={() => { setRejectTarget(null); setModalError(''); }} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
                 <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">Reject</button>
               </div>
             </form>

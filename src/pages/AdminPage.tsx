@@ -26,6 +26,7 @@ export function AdminPage() {
   const [data, setData] = useState<AdminPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [feedback, setFeedback] = useState('');
 
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -63,7 +64,7 @@ export function AdminPage() {
 
   const handleCreateUser = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     setFeedback('');
     try {
       const res = await apiFetch<{ user: UserRecord }>('/api/admin/users', {
@@ -71,15 +72,17 @@ export function AdminPage() {
         body: JSON.stringify(createForm),
       });
       setShowCreateModal(false);
+      setModalError('');
       setCreateForm({ name: '', email: '', phone: '', role: 'RECEPTIONIST', password: '' });
       setFeedback(`Created user ${res.user.name} (${ROLE_LABELS[res.user.role]}).`);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create user.');
+      setModalError(err instanceof Error ? err.message : 'Unable to create user.');
     }
   };
 
   const openEditModal = (u: UserRecord) => {
+    setModalError('');
     setEditingUser(u);
     setEditRole(u.role);
     setEditStatus(u.status);
@@ -89,7 +92,7 @@ export function AdminPage() {
   const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!editingUser) return;
-    setError('');
+    setModalError('');
     setFeedback('');
     try {
       await apiFetch(`/api/admin/users/${editingUser.id}`, {
@@ -102,9 +105,10 @@ export function AdminPage() {
       });
       setFeedback(`Updated access permissions for ${editingUser.name}.`);
       setEditingUser(null);
+      setModalError('');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Modification blocked.');
+      setModalError(err instanceof Error ? err.message : 'Modification blocked.');
     }
   };
 
@@ -123,7 +127,7 @@ export function AdminPage() {
   const handleResetPassword = async (e: FormEvent) => {
     e.preventDefault();
     if (!resetTarget) return;
-    setError('');
+    setModalError('');
     try {
       await apiFetch(`/api/admin/users/${resetTarget.id}/reset-password`, {
         method: 'POST',
@@ -131,9 +135,10 @@ export function AdminPage() {
       });
       setFeedback(`Password reset completed for ${resetTarget.name}.`);
       setResetTarget(null);
+      setModalError('');
       setNewPassword('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reset password.');
+      setModalError(err instanceof Error ? err.message : 'Unable to reset password.');
     }
   };
 
@@ -175,7 +180,10 @@ export function AdminPage() {
         </div>
         <button
           type="button"
-          onClick={() => setShowCreateModal(true)}
+          onClick={() => {
+            setModalError('');
+            setShowCreateModal(true);
+          }}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#DC2626] hover:bg-[#b91c1c] text-white rounded-lg text-xs font-semibold shrink-0"
         >
           <Plus className="w-4 h-4" aria-hidden="true" />
@@ -244,6 +252,7 @@ export function AdminPage() {
                       <button
                         type="button"
                         onClick={() => {
+                          setModalError('');
                           setResetTarget(u);
                           setNewPassword('');
                         }}
@@ -314,8 +323,21 @@ export function AdminPage() {
           <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-xl p-5 space-y-4 text-xs">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-bold text-slate-900">Create ERP Account</h3>
-              <button type="button" onClick={() => setShowCreateModal(false)}><X className="w-4 h-4" /></button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalError('');
+                  setShowCreateModal(false);
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
+            {modalError && (
+              <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                {modalError}
+              </div>
+            )}
             <form onSubmit={handleCreateUser} className="space-y-3">
               <div>
                 <label className="block font-semibold mb-1">Full Name *</label>
@@ -344,7 +366,16 @@ export function AdminPage() {
                 <input type="password" required minLength={8} value={createForm.password} onChange={(e) => setCreateForm((f) => ({ ...f, password: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowCreateModal(false)} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalError('');
+                    setShowCreateModal(false);
+                  }}
+                  className="px-4 py-2 border border-slate-300 rounded-lg"
+                >
+                  Cancel
+                </button>
                 <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">Create User</button>
               </div>
             </form>
@@ -363,10 +394,23 @@ export function AdminPage() {
                 </h3>
                 <div className="text-slate-500">{editingUser.email} · {editingUser.isMainAdmin ? 'Protected Main Admin' : editingUser.userCode}</div>
               </div>
-              <button type="button" onClick={() => setEditingUser(null)}><X className="w-5 h-5" /></button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalError('');
+                  setEditingUser(null);
+                }}
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
             <form onSubmit={handleSaveEdit} className="p-5 overflow-y-auto space-y-4">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold mb-1">Role</label>
@@ -421,7 +465,16 @@ export function AdminPage() {
               </div>
 
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setEditingUser(null)} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalError('');
+                    setEditingUser(null);
+                  }}
+                  className="px-4 py-2 border border-slate-300 rounded-lg"
+                >
+                  Cancel
+                </button>
                 <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">
                   Save Permissions
                 </button>
@@ -435,16 +488,41 @@ export function AdminPage() {
       {resetTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-sm w-full border border-slate-200 shadow-xl p-5 space-y-4 text-xs">
-            <h3 className="font-display text-base font-bold text-slate-900">
-              Reset Password — {resetTarget.name}
-            </h3>
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-slate-900">
+                Reset Password — {resetTarget.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalError('');
+                  setResetTarget(null);
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {modalError && (
+              <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                {modalError}
+              </div>
+            )}
             <form onSubmit={handleResetPassword} className="space-y-3">
               <div>
                 <label className="block font-semibold mb-1">New Password (min 8 characters) *</label>
                 <input type="password" required minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
               </div>
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setResetTarget(null)} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalError('');
+                    setResetTarget(null);
+                  }}
+                  className="px-4 py-2 border border-slate-300 rounded-lg"
+                >
+                  Cancel
+                </button>
                 <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">Reset Password</button>
               </div>
             </form>

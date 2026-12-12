@@ -31,6 +31,7 @@ export function PatientsPage() {
   const [data, setData] = useState<PatientsPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [feedback, setFeedback] = useState('');
 
   const [query, setQuery] = useState('');
@@ -83,7 +84,7 @@ export function PatientsPage() {
 
   const handleRegister = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setModalError('');
     try {
       const res = await apiFetch<{ patient: Patient }>('/api/patients', {
         method: 'POST',
@@ -108,7 +109,7 @@ export function PatientsPage() {
       });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to register patient.');
+      setModalError(err instanceof Error ? err.message : 'Unable to register patient.');
     }
   };
 
@@ -183,7 +184,7 @@ export function PatientsPage() {
         {can('patients.manage') && (
           <button
             type="button"
-            onClick={() => setShowRegisterModal(true)}
+            onClick={() => { setModalError(''); setShowRegisterModal(true); }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#DC2626] text-white rounded-lg hover:bg-red-700"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -297,11 +298,16 @@ export function PatientsPage() {
               <h3 className="font-display text-base font-bold text-slate-900">
                 Register New Patient — LID Heart Center
               </h3>
-              <button type="button" onClick={() => setShowRegisterModal(false)} aria-label="Close modal">
+              <button type="button" onClick={() => { setShowRegisterModal(false); setModalError(''); }} aria-label="Close modal">
                 <X className="w-5 h-5 text-slate-500" />
               </button>
             </div>
             <form onSubmit={handleRegister} className="space-y-3 text-xs">
+              {modalError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
+                  {modalError}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">Full Name</label>
@@ -475,7 +481,7 @@ export function PatientsPage() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowRegisterModal(false)}
+                  onClick={() => { setShowRegisterModal(false); setModalError(''); }}
                   className="px-4 py-2 border border-slate-300 rounded-lg"
                 >
                   Cancel

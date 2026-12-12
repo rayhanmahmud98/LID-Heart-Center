@@ -18,8 +18,18 @@ router.get('/', requireAuth, requirePermission('providers.view', 'Providers'), a
   try {
     const repo = getRepository();
     const data = await repo.withTransaction(async (tx) => {
-      const [banks, mfs] = await Promise.all([tx.listBankProviders(), tx.listMfsProviders()]);
-      return { banks, mfs };
+      const [banks, mfs, payments] = await Promise.all([
+        tx.listBankProviders(),
+        tx.listMfsProviders(),
+        tx.listPayments(),
+      ]);
+      const referencedBankIds = Array.from(
+        new Set(payments.filter((p) => p.providerType === 'Bank' && p.providerId).map((p) => p.providerId!)),
+      );
+      const referencedMfsIds = Array.from(
+        new Set(payments.filter((p) => p.providerType === 'MFS' && p.providerId).map((p) => p.providerId!)),
+      );
+      return { banks, mfs, referencedBankIds, referencedMfsIds };
     });
     res.json(data);
   } catch (err) {
@@ -225,6 +235,88 @@ router.patch('/mfs/:id', requireAuth, requirePermission('providers.manage', 'Pro
     res.json({ provider: updated });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update MFS provider.' });
+  }
+});
+
+router.delete('/banks/:id', requireAuth, requirePermission('providers.manage', 'Providers'), async (req: AuthenticatedRequest, res) => {
+  const repo = getRepository();
+  const actor = req.authUser!;
+  try {
+    const result = await repo.withTransaction(async (tx) => {
+      const existing = await tx.findBankProviderById(String(req.params.id));
+      if (!existing) return { status: 404 as const, error: 'Bank provider not found.' };
+      const payments = await tx.listPayments();
+      const inUse = payments.some((p) => p.providerType === 'Bank' && p.providerId === existing.id);
+      if (inUse) {
+        return {
+          status: 409 as const,
+          error: 'Cannot delete bank provider because historical payments reference it. Set its status to Inactive instead.',
+        };
+      }
+      await tx.deleteBankProvider(existing.id);
+      await tx.insertAuditLog(
+        buildAuditLog({
+          user: actor,
+          action: 'BANK_PROVIDER_DELETE',
+          module: 'Providers',
+          recordType: 'BankProvider',
+          recordId: existing.id,
+          description: `Deleted unused bank provider ${existing.bankName} (${existing.maskedAccountNumber}).`,
+          previousValues: { bankName: existing.bankName, maskedAccountNumber: existing.maskedAccountNumber },
+          success: true,
+          ipAddress: getClientIp(req),
+        }),
+      );
+      return { status: 200 as const };
+    });
+    if (result.status !== 200) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to delete bank provider.' });
+  }
+});
+
+router.delete('/mfs/:id', requireAuth, requirePermission('providers.manage', 'Providers'), async (req: AuthenticatedRequest, res) => {
+  const repo = getRepository();
+  const actor = req.authUser!;
+  try {
+    const result = await repo.withTransaction(async (tx) => {
+      const existing = await tx.findMfsProviderById(String(req.params.id));
+      if (!existing) return { status: 404 as const, error: 'MFS provider not found.' };
+      const payments = await tx.listPayments();
+      const inUse = payments.some((p) => p.providerType === 'MFS' && p.providerId === existing.id);
+      if (inUse) {
+        return {
+          status: 409 as const,
+          error: 'Cannot delete MFS provider because historical payments reference it. Set its status to Inactive instead.',
+        };
+      }
+      await tx.deleteMfsProvider(existing.id);
+      await tx.insertAuditLog(
+        buildAuditLog({
+          user: actor,
+          action: 'MFS_PROVIDER_DELETE',
+          module: 'Providers',
+          recordType: 'MfsProvider',
+          recordId: existing.id,
+          description: `Deleted unused MFS provider ${existing.providerName} (${existing.maskedAccountNumber}).`,
+          previousValues: { providerName: existing.providerName, maskedAccountNumber: existing.maskedAccountNumber },
+          success: true,
+          ipAddress: getClientIp(req),
+        }),
+      );
+      return { status: 200 as const };
+    });
+    if (result.status !== 200) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to delete MFS provider.' });
   }
 });
 

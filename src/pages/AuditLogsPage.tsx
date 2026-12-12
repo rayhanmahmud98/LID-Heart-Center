@@ -19,6 +19,8 @@ export function AuditLogsPage() {
   const [moduleFilter, setModuleFilter] = useState('ALL');
   const [actionFilter, setActionFilter] = useState('ALL');
   const [resultFilter, setResultFilter] = useState('ALL');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [diffLog, setDiffLog] = useState<AuditLog | null>(null);
 
   const load = async (
@@ -26,6 +28,8 @@ export function AuditLogsPage() {
     mod = moduleFilter,
     act = actionFilter,
     resF = resultFilter,
+    fromD = dateFrom,
+    toD = dateTo,
   ) => {
     setLoading(true);
     setError('');
@@ -35,6 +39,8 @@ export function AuditLogsPage() {
       if (mod !== 'ALL') params.set('module', mod);
       if (act !== 'ALL') params.set('action', act);
       if (resF !== 'ALL') params.set('result', resF);
+      if (fromD) params.set('from', fromD);
+      if (toD) params.set('to', toD);
       const res = await apiFetch<AuditPayload>(`/api/audit-logs?${params.toString()}`);
       setData(res);
     } catch (err) {
@@ -124,6 +130,39 @@ export function AuditLogsPage() {
             <option value="SUCCESS">Success Only</option>
             <option value="FAILURE">Denied / Failures</option>
           </select>
+          <input
+            type="date"
+            aria-label="From date"
+            value={dateFrom}
+            onChange={(e) => {
+              setDateFrom(e.target.value);
+              void load(query, moduleFilter, actionFilter, resultFilter, e.target.value, dateTo);
+            }}
+            className="px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+          />
+          <input
+            type="date"
+            aria-label="To date"
+            value={dateTo}
+            onChange={(e) => {
+              setDateTo(e.target.value);
+              void load(query, moduleFilter, actionFilter, resultFilter, dateFrom, e.target.value);
+            }}
+            className="px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+          />
+          {(dateFrom || dateTo) && (
+            <button
+              type="button"
+              onClick={() => {
+                setDateFrom('');
+                setDateTo('');
+                void load(query, moduleFilter, actionFilter, resultFilter, '', '');
+              }}
+              className="px-2.5 py-2 text-xs text-slate-600 border border-slate-300 rounded-lg hover:bg-slate-50"
+            >
+              Clear Dates
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void load()}
