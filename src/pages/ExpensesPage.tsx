@@ -1,27 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, Download, Plus, Printer, Receipt, X, XCircle } from 'lucide-react';
 import { apiFetch, downloadCsv } from '../lib/api.ts';
+import { OFFICIAL_CLINIC_LOGO_URL } from '../components/ClinicLogo.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { getDhakaDateIso } from '../shared/date.ts';
 import { formatBdt, numberToWordsBDT } from '../shared/money.ts';
-import type { Expense, ExpenseCategory, PaymentMethod } from '../shared/types.ts';
+import type { Expense, ExpenseCategoryRecord, PaymentMethod } from '../shared/types.ts';
 
 interface ExpensesPayload {
   expenses: Expense[];
+  categories: ExpenseCategoryRecord[];
   categorySummary: Array<{ category: string; totalPaisa: number }>;
 }
-
-const EXPENSE_CATEGORIES: ExpenseCategory[] = [
-  'Staff Salaries',
-  'Doctor Honorarium',
-  'Rent & Utilities',
-  'EECP Maintenance/Cuffs',
-  'Seminar & Marketing',
-  'Medical Supplies',
-  'Office Supplies',
-  'Transportation',
-  'Other Administration',
-];
 
 const METHODS: PaymentMethod[] = [
   'Cash',
@@ -53,7 +43,8 @@ export function ExpensesPage() {
   const today = getDhakaDateIso();
   const [form, setForm] = useState({
     expenseDate: today,
-    category: 'Medical Supplies' as ExpenseCategory,
+    categoryId: '',
+    category: '',
     description: '',
     amountBdt: '',
     paymentMethod: 'Cash' as PaymentMethod,
@@ -84,11 +75,14 @@ export function ExpensesPage() {
   }, []);
 
   const openNewModal = () => {
+    const activeCats = (data?.categories ?? []).filter((c) => c.status === 'Active');
+    const firstCat = activeCats[0] ?? data?.categories[0];
     setEditingExpense(null);
     setModalError('');
     setForm({
       expenseDate: today,
-      category: 'Medical Supplies',
+      categoryId: firstCat?.id ?? '',
+      category: firstCat?.name ?? '',
       description: '',
       amountBdt: '',
       paymentMethod: 'Cash',
@@ -100,11 +94,15 @@ export function ExpensesPage() {
   };
 
   const openEditModal = (exp: Expense) => {
+    const matchedCat = (data?.categories ?? []).find(
+      (c) => c.id === exp.categoryId || c.name === exp.category,
+    );
     setEditingExpense(exp);
     setModalError('');
     setForm({
       expenseDate: exp.expenseDate,
-      category: exp.category,
+      categoryId: matchedCat?.id ?? exp.categoryId ?? '',
+      category: matchedCat?.name ?? exp.category,
       description: exp.description,
       amountBdt: String(Math.round(exp.amountPaisa / 100)),
       paymentMethod: exp.paymentMethod,
@@ -118,11 +116,24 @@ export function ExpensesPage() {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setModalError('');
+    const matched = (data?.categories ?? []).find((c) => c.id === form.categoryId);
+    const payload = {
+      expenseDate: form.expenseDate,
+      categoryId: form.categoryId || undefined,
+      category: matched?.name ?? form.category,
+      description: form.description,
+      amountBdt: Number(form.amountBdt),
+      paymentMethod: form.paymentMethod,
+      paidTo: form.paidTo,
+      reference: form.reference,
+      notes: form.notes,
+    };
+
     try {
       if (editingExpense) {
         await apiFetch(`/api/expenses/${editingExpense.id}`, {
           method: 'PATCH',
-          body: JSON.stringify({ ...form, amountBdt: Number(form.amountBdt) }),
+          body: JSON.stringify(payload),
         });
         setFeedback(
           editingExpense.status === 'Rejected'
@@ -132,7 +143,7 @@ export function ExpensesPage() {
       } else {
         const res = await apiFetch<{ expense: Expense }>('/api/expenses', {
           method: 'POST',
-          body: JSON.stringify({ ...form, amountBdt: Number(form.amountBdt) }),
+          body: JSON.stringify(payload),
         });
         setFeedback(`Recorded expense ${res.expense.voucherNumber} (Pending Approval).`);
       }
@@ -196,18 +207,30 @@ export function ExpensesPage() {
     return <div className="p-8 text-sm text-slate-500">Loading clinic expense vouchers...</div>;
   }
 
+  const allCategories = data?.categories ?? [];
+  const selectableCategories = allCategories.filter(
+    (c) => c.status === 'Active' || c.id === form.categoryId || c.name === form.category,
+  );
+
   return (
     <div className="space-y-5">
       {error && (
-        <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-xl text-sm flex items-center justify-between no-print">
+        <div
+          role="alert"
+          className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-xl text-sm flex items-center justify-between no-print"
+        >
           <span>{error}</span>
-          <button type="button" onClick={() => setError('')} className="text-xs font-semibold underline">Dismiss</button>
+          <button type="button" onClick={() => setError('')} className="text-xs font-semibold underline">
+            Dismiss
+          </button>
         </div>
       )}
       {feedback && (
         <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl text-sm flex items-center justify-between no-print">
           <span>{feedback}</span>
-          <button type="button" onClick={() => setFeedback('')} className="text-xs font-semibold underline">Dismiss</button>
+          <button type="button" onClick={() => setFeedback('')} className="text-xs font-semibold underline">
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -222,6 +245,7 @@ export function ExpensesPage() {
             className="px-3 py-2 text-xs border border-slate-300 rounded-lg w-56"
           />
           <select
+            aria-label="Filter by expense category"
             value={categoryFilter}
             onChange={(e) => {
               setCategoryFilter(e.target.value);
@@ -229,12 +253,15 @@ export function ExpensesPage() {
             }}
             className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
           >
-            <option value="ALL">All 9 Categories</option>
-            {EXPENSE_CATEGORIES.map((c) => (
-              <option key={c} value={c}>{c}</option>
+            <option value="ALL">All Categories</option>
+            {allCategories.map((c) => (
+              <option key={c.id} value={c.name}>
+                {c.name}{c.status === 'Inactive' ? ' (Inactive)' : ''}
+              </option>
             ))}
           </select>
           <select
+            aria-label="Filter by status"
             value={statusFilter}
             onChange={(e) => {
               setStatusFilter(e.target.value);
@@ -341,7 +368,7 @@ export function ExpensesPage() {
                   </td>
                   <td className="py-3 px-4 text-right">
                     <div className="inline-flex items-center gap-1.5">
-                      {exp.status !== 'Approved' && can('expenses.create') && (
+                      {exp.status !== 'Approved' && can('expenses.edit') && (
                         <button
                           type="button"
                           onClick={() => openEditModal(exp)}
@@ -406,7 +433,15 @@ export function ExpensesPage() {
               <h3 className="font-display text-base font-bold text-slate-900">
                 {editingExpense ? `Edit ${editingExpense.voucherNumber}` : 'Record Clinic Expense'}
               </h3>
-              <button type="button" onClick={() => { setShowCreateModal(false); setModalError(''); }}><X className="w-4 h-4" /></button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreateModal(false);
+                  setModalError('');
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
             <form onSubmit={handleSubmit} className="space-y-3">
               {modalError && (
@@ -422,42 +457,114 @@ export function ExpensesPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold mb-1">Expense Date *</label>
-                  <input type="date" required value={form.expenseDate} onChange={(e) => setForm((f) => ({ ...f, expenseDate: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                  <input
+                    type="date"
+                    required
+                    value={form.expenseDate}
+                    onChange={(e) => setForm((f) => ({ ...f, expenseDate: e.target.value }))}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
                 </div>
                 <div>
                   <label className="block font-semibold mb-1">Category *</label>
-                  <select value={form.category} onChange={(e) => setForm((f) => ({ ...f, category: e.target.value as ExpenseCategory }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white">
-                    {EXPENSE_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                  <select
+                    required
+                    value={form.categoryId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const cat = selectableCategories.find((c) => c.id === nextId);
+                      setForm((f) => ({
+                        ...f,
+                        categoryId: nextId,
+                        category: cat?.name ?? f.category,
+                      }));
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">Select category...</option>
+                    {selectableCategories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}{c.status === 'Inactive' ? ' (Inactive)' : ''}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold mb-1">Amount (BDT ৳) *</label>
-                  <input type="number" min={1} step="0.01" required value={form.amountBdt} onChange={(e) => setForm((f) => ({ ...f, amountBdt: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono" />
+                  <input
+                    type="number"
+                    min={1}
+                    step="0.01"
+                    required
+                    value={form.amountBdt}
+                    onChange={(e) => setForm((f) => ({ ...f, amountBdt: e.target.value }))}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                  />
                 </div>
                 <div>
                   <label className="block font-semibold mb-1">Payment Method *</label>
-                  <select value={form.paymentMethod} onChange={(e) => setForm((f) => ({ ...f, paymentMethod: e.target.value as PaymentMethod }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white">
-                    {METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
+                  <select
+                    value={form.paymentMethod}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, paymentMethod: e.target.value as PaymentMethod }))
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    {METHODS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
               <div>
                 <label className="block font-semibold mb-1">Paid To (Payee) *</label>
-                <input type="text" required value={form.paidTo} onChange={(e) => setForm((f) => ({ ...f, paidTo: e.target.value }))} placeholder="Vendor, staff member, landlord, or consultant" className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                <input
+                  type="text"
+                  required
+                  value={form.paidTo}
+                  onChange={(e) => setForm((f) => ({ ...f, paidTo: e.target.value }))}
+                  placeholder="Vendor, staff member, landlord, or consultant"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
               </div>
               <div>
                 <label className="block font-semibold mb-1">Description *</label>
-                <textarea rows={2} required value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                <textarea
+                  rows={2}
+                  required
+                  value={form.description}
+                  onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
               </div>
               <div>
                 <label className="block font-semibold mb-1">Bill / Invoice Reference</label>
-                <input type="text" value={form.reference} onChange={(e) => setForm((f) => ({ ...f, reference: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                <input
+                  type="text"
+                  value={form.reference}
+                  onChange={(e) => setForm((f) => ({ ...f, reference: e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => { setShowCreateModal(false); setModalError(''); }} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
-                <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCreateModal(false);
+                    setModalError('');
+                  }}
+                  className="px-4 py-2 border border-slate-300 rounded-lg"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold"
+                >
                   {editingExpense?.status === 'Rejected' ? 'Save & Resubmit' : 'Save Expense'}
                 </button>
               </div>
@@ -470,17 +577,41 @@ export function ExpensesPage() {
       {rejectTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 no-print">
           <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-xl p-5 space-y-3 text-xs">
-            <h3 className="font-display text-base font-bold text-slate-900">Reject {rejectTarget.voucherNumber}</h3>
+            <h3 className="font-display text-base font-bold text-slate-900">
+              Reject {rejectTarget.voucherNumber}
+            </h3>
             <form onSubmit={handleReject} className="space-y-3">
               {modalError && (
                 <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
                   {modalError}
                 </div>
               )}
-              <textarea rows={3} required minLength={5} value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} placeholder="Rejection reason..." className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+              <textarea
+                rows={3}
+                required
+                minLength={5}
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="Rejection reason..."
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+              />
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => { setRejectTarget(null); setModalError(''); }} className="px-4 py-2 border border-slate-300 rounded-lg">Cancel</button>
-                <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">Reject</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRejectTarget(null);
+                    setModalError('');
+                  }}
+                  className="px-4 py-2 border border-slate-300 rounded-lg"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold"
+                >
+                  Reject
+                </button>
               </div>
             </form>
           </div>
@@ -492,40 +623,76 @@ export function ExpensesPage() {
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-xl w-full border border-slate-200 shadow-2xl overflow-hidden">
             <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between no-print">
-              <span className="text-xs font-semibold text-slate-600">Expense Voucher — {voucherExpense.voucherNumber}</span>
+              <span className="text-xs font-semibold text-slate-600">
+                Expense Voucher — {voucherExpense.voucherNumber}
+              </span>
               <div className="flex items-center gap-2">
-                <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#DC2626] text-white rounded-lg text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#DC2626] text-white rounded-lg text-xs font-semibold"
+                >
                   <Printer className="w-3.5 h-3.5" />
                   <span>Print Voucher</span>
                 </button>
-                <button type="button" onClick={() => setVoucherExpense(null)} className="p-1 text-slate-500"><X className="w-5 h-5" /></button>
+                <button
+                  type="button"
+                  onClick={() => setVoucherExpense(null)}
+                  className="p-1 text-slate-500"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
             </div>
             <div className="p-7 space-y-4 text-xs">
-              <div className="flex justify-between border-b-2 border-[#DC2626] pb-3">
-                <div>
-                  <div className="font-display text-lg font-bold text-[#DC2626]">LID Heart Center</div>
-                  <div className="text-slate-600">Nawab Sirajuddaula Road, Chattogram</div>
+              <div className="flex items-center justify-between gap-4 border-b-2 border-[#DC2626] pb-3.5">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-16 h-16 sm:w-20 sm:h-20 p-1 rounded-lg border border-slate-200 bg-white flex items-center justify-center shrink-0">
+                    <img
+                      src={OFFICIAL_CLINIC_LOGO_URL}
+                      alt="LID Heart Center Official Logo"
+                      className="w-full h-full object-contain select-none"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-display text-lg font-bold text-[#DC2626]">LID Heart Center</div>
+                    <div className="text-slate-600">Nawab Sirajuddaula Road, Chattogram</div>
+                  </div>
                 </div>
-                <div className="text-right">
+                <div className="text-right shrink-0">
                   <div className="font-bold uppercase">Payment Voucher</div>
                   <div className="font-mono font-bold">{voucherExpense.voucherNumber}</div>
                   <div className="text-slate-500">{voucherExpense.expenseDate}</div>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3 rounded-lg border border-slate-200">
-                <div><span className="text-slate-500">Paid To:</span> <strong>{voucherExpense.paidTo}</strong></div>
-                <div><span className="text-slate-500">Category:</span> <strong>{voucherExpense.category}</strong></div>
-                <div><span className="text-slate-500">Method:</span> {voucherExpense.paymentMethod}</div>
-                <div><span className="text-slate-500">Status:</span> <strong>{voucherExpense.status}</strong></div>
+                <div>
+                  <span className="text-slate-500">Paid To:</span>{' '}
+                  <strong>{voucherExpense.paidTo}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">Category:</span>{' '}
+                  <strong>{voucherExpense.category}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">Method:</span> {voucherExpense.paymentMethod}
+                </div>
+                <div>
+                  <span className="text-slate-500">Status:</span>{' '}
+                  <strong>{voucherExpense.status}</strong>
+                </div>
               </div>
               <div>
                 <div className="text-slate-500 mb-1">Particulars / Description</div>
                 <div className="p-3 border border-slate-200 rounded-lg">{voucherExpense.description}</div>
               </div>
               <div className="flex justify-between items-center p-3 bg-slate-50 rounded-lg border border-slate-200">
-                <span>Amount in Words: <strong>{numberToWordsBDT(voucherExpense.amountPaisa)}</strong></span>
-                <span className="font-mono text-base font-bold">{formatBdt(voucherExpense.amountPaisa)}</span>
+                <span>
+                  Amount in Words: <strong>{numberToWordsBDT(voucherExpense.amountPaisa)}</strong>
+                </span>
+                <span className="font-mono text-base font-bold">
+                  {formatBdt(voucherExpense.amountPaisa)}
+                </span>
               </div>
               <div className="grid grid-cols-2 gap-8 pt-8 text-center">
                 <div className="border-t border-slate-300 pt-2">
@@ -533,7 +700,9 @@ export function ExpensesPage() {
                   <div className="text-[11px] text-slate-500">Prepared By</div>
                 </div>
                 <div className="border-t border-slate-300 pt-2">
-                  <div className="font-semibold">{voucherExpense.approvedByName ?? 'Pending Approval'}</div>
+                  <div className="font-semibold">
+                    {voucherExpense.approvedByName ?? 'Pending Approval'}
+                  </div>
                   <div className="text-[11px] text-slate-500">Approved By</div>
                 </div>
               </div>

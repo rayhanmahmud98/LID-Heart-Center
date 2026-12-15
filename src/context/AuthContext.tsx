@@ -1,7 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { apiFetch, getAuthToken, setAuthToken } from '../lib/api.ts';
-import { hasPermission } from '../shared/rbac.ts';
-import type { PermissionKey, UserRecord, UserRole } from '../shared/types.ts';
+import {
+  hasAllPermissions,
+  hasAnyPermission,
+  hasPermission,
+  isSuperAdmin as checkIsSuperAdmin,
+  toCanonicalRole,
+} from '../shared/rbac.ts';
+import type { CanonicalUserRole, PermissionKey, UserRecord, UserRole } from '../shared/types.ts';
 
 export interface StorageStatusInfo {
   mode: 'postgresql' | 'memory-preview';
@@ -16,6 +22,7 @@ export interface DemoAccountOption {
   name: string;
   email: string;
   role: UserRole;
+  legacyRole?: string | null;
   roleLabel: string;
 }
 
@@ -30,6 +37,8 @@ export interface BootstrapStatus {
 
 interface AuthContextValue {
   user: UserRecord | null;
+  role: CanonicalUserRole | null;
+  isSuperAdmin: boolean;
   storageStatus: StorageStatusInfo | null;
   bootstrap: BootstrapStatus | null;
   loading: boolean;
@@ -39,6 +48,8 @@ interface AuthContextValue {
   logout: () => Promise<void>;
   refreshBootstrap: () => Promise<void>;
   can: (permission: PermissionKey) => boolean;
+  canAny: (permissions: readonly PermissionKey[]) => boolean;
+  canAll: (permissions: readonly PermissionKey[]) => boolean;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -144,10 +155,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [user],
   );
 
+  const canAny = useCallback(
+    (permissions: readonly PermissionKey[]) => {
+      if (!user) return false;
+      return hasAnyPermission(user, permissions);
+    },
+    [user],
+  );
+
+  const canAll = useCallback(
+    (permissions: readonly PermissionKey[]) => {
+      if (!user) return false;
+      return hasAllPermissions(user, permissions);
+    },
+    [user],
+  );
+
+  const role = user ? toCanonicalRole(user.role) : null;
+  const isSuperAdmin = checkIsSuperAdmin(user);
+
   return (
     <AuthContext.Provider
       value={{
         user,
+        role,
+        isSuperAdmin,
         storageStatus,
         bootstrap,
         loading,
@@ -157,6 +189,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         logout,
         refreshBootstrap,
         can,
+        canAny,
+        canAll,
       }}
     >
       {children}

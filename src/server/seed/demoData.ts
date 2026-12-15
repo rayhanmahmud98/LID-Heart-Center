@@ -1,16 +1,27 @@
 import { hashPassword } from '../crypto.ts';
+import { calculatePaymentDeadlineDate } from '../../shared/eecpRules.ts';
 import { bdtToPaisa, calculateNetPackagePaisa, calculateRemainingBalancePaisa } from '../../shared/money.ts';
-import { ROLE_DEFAULT_PERMISSIONS } from '../../shared/rbac.ts';
+import {
+  getDefaultPermissionsForRole,
+  normalizePermissions,
+  toCanonicalRole,
+} from '../../shared/rbac.ts';
 import type {
   Appointment,
   AuditLog,
   BackupRecord,
   BankProvider,
+  Cabin,
   ClinicSettings,
+  DetoxSession,
+  DietCard,
+  DietDailyLog,
+  Doctor,
   EecpMachine,
   EecpSession,
   EecpTreatment,
   Expense,
+  ExpenseCategoryRecord,
   InstallmentPlan,
   MfsProvider,
   Patient,
@@ -19,6 +30,7 @@ import type {
   Seminar,
   SeminarLeadActivity,
   SeminarRegistration,
+  ServiceEnrollment,
   StaffProfile,
   UserRecord,
 } from '../../shared/types.ts';
@@ -28,17 +40,25 @@ export interface StoredUserRecord extends UserRecord {
 }
 
 export interface ErpDataset {
+  schemaVersion?: number;
   settings: ClinicSettings;
   mainAdminClaimed: boolean;
   users: StoredUserRecord[];
   staff: StaffProfile[];
+  cabins: Cabin[];
+  doctors: Doctor[];
+  expenseCategories: ExpenseCategoryRecord[];
   machines: EecpMachine[];
   seminars: Seminar[];
   seminarRegistrations: SeminarRegistration[];
   leadActivities: SeminarLeadActivity[];
   patients: Patient[];
+  serviceEnrollments: ServiceEnrollment[];
   treatments: EecpTreatment[];
   sessions: EecpSession[];
+  detoxSessions: DetoxSession[];
+  dietCards: DietCard[];
+  dietDailyLogs: DietDailyLog[];
   appointments: Appointment[];
   bankProviders: BankProvider[];
   mfsProviders: MfsProvider[];
@@ -48,6 +68,315 @@ export interface ErpDataset {
   expenses: Expense[];
   auditLogs: AuditLog[];
   backups: BackupRecord[];
+}
+
+export function buildDefaultExpenseCategories(nowIso = new Date().toISOString()): ExpenseCategoryRecord[] {
+  const defs: Array<[string, string, string, string]> = [
+    ['cat-staff-salaries', 'CAT-001', 'Staff Salaries', 'Monthly payroll and staff compensation'],
+    ['cat-doctor-honorarium', 'CAT-002', 'Doctor Honorarium', 'Physician consultation and visiting honorarium'],
+    ['cat-rent-utilities', 'CAT-003', 'Rent & Utilities', 'Clinic lease, electricity, water, and internet'],
+    ['cat-eecp-maintenance', 'CAT-004', 'EECP Maintenance/Cuffs', 'EECP compressor calibration, bladders, and cuffs'],
+    ['cat-seminar-marketing', 'CAT-005', 'Seminar & Marketing', 'Awareness seminars, print, and outreach'],
+    ['cat-medical-supplies', 'CAT-006', 'Medical Supplies', 'ECG gel, electrodes, gloves, and consumables'],
+    ['cat-office-supplies', 'CAT-007', 'Office Supplies', 'Stationery, printing, and front-desk supplies'],
+    ['cat-transportation', 'CAT-008', 'Transportation', 'Staff conveyance and clinic courier transport'],
+    ['cat-other-admin', 'CAT-009', 'Other Administration', 'Miscellaneous clinic administrative costs'],
+  ];
+  return defs.map(([id, code, name, description]) => ({
+    id,
+    code,
+    name,
+    description,
+    isSystem: true,
+    status: 'Active',
+    createdBy: 'System',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }));
+}
+
+export function buildCabinsFromMachines(machines: EecpMachine[], nowIso = new Date().toISOString()): Cabin[] {
+  const seen = new Map<string, Cabin>();
+  let idx = 1;
+  for (const m of machines) {
+    const room = (m.room ?? '').trim();
+    if (!room) continue;
+    const match = /(\d+.*)$/.exec(room);
+    const cabinNumber = match ? `CAB-${match[1]}` : `CAB-${String(idx).padStart(3, '0')}`;
+    if (!seen.has(cabinNumber)) {
+      seen.set(cabinNumber, {
+        id: `cab-${m.id}`,
+        cabinNumber,
+        cabinName: room,
+        cabinType: 'EECP',
+        status: m.status === 'Maintenance' ? 'Maintenance' : 'Available',
+        notes: 'Derived from EECP machine room assignment',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      idx += 1;
+    }
+  }
+  return Array.from(seen.values());
+}
+
+export function buildDoctorsFromStaff(
+  staff: StaffProfile[],
+  patients: Patient[] = [],
+  treatments: EecpTreatment[] = [],
+  appointments: Appointment[] = [],
+  nowIso = new Date().toISOString(),
+): Doctor[] {
+  const referenced = new Set<string>();
+  for (const p of patients) if (p.assignedDoctorId) referenced.add(p.assignedDoctorId);
+  for (const t of treatments) if (t.assignedDoctorId) referenced.add(t.assignedDoctorId);
+  for (const a of appointments) if (a.doctorId) referenced.add(a.doctorId);
+
+  const matchingStaff = staff.filter((st) => {
+    const dept = st.department.toLowerCase();
+    const desig = st.designation.toLowerCase();
+    return (
+      dept.includes('cardiology') ||
+      desig.includes('doctor') ||
+      desig.includes('cardiologist') ||
+      desig.includes('consultant') ||
+      referenced.has(st.id)
+    );
+  });
+
+  return matchingStaff.map((st, idx) => ({
+    id: `doc-${st.id}`,
+    doctorCode: `DOC-${String(idx + 1).padStart(3, '0')}`,
+    staffProfileId: st.id,
+    legacyStaffId: st.id,
+    name: st.name,
+    phone: st.phone,
+    specialization: st.department || 'Cardiology',
+    consultationFeePaisa: 0,
+    renewalFeePaisa: 0,
+    availability: 'Sat–Thu Clinic Hours',
+    defaultCabinId: null,
+    status: st.employmentStatus === 'Active' ? 'Active' : 'Inactive',
+    notes: st.notes,
+    createdAt: st.createdAt || nowIso,
+    updatedAt: nowIso,
+  }));
+}
+
+export function upcastBackupSnapshot(raw: unknown): ErpDataset {
+  const base = (raw ?? {}) as Partial<ErpDataset>;
+  const nowIso = new Date().toISOString();
+
+  const staff = structuredClone(base.staff ?? []);
+  const machines = structuredClone(base.machines ?? []);
+  const patients = structuredClone(base.patients ?? []);
+  const treatments = structuredClone(base.treatments ?? []);
+  const appointments = structuredClone(base.appointments ?? []);
+  const expenses = structuredClone(base.expenses ?? []);
+
+  const cabins =
+    base.cabins && base.cabins.length > 0
+      ? structuredClone(base.cabins)
+      : buildCabinsFromMachines(machines, nowIso);
+
+  const cabinByName = new Map(cabins.map((c) => [c.cabinName, c.id]));
+  const enrichedMachines = machines.map((m) => ({
+    ...m,
+    cabinId: m.cabinId ?? cabinByName.get(m.room) ?? null,
+    updatedAt: m.updatedAt ?? nowIso,
+  }));
+
+  const doctors =
+    base.doctors && base.doctors.length > 0
+      ? structuredClone(base.doctors)
+      : buildDoctorsFromStaff(staff, patients, treatments, appointments, nowIso);
+  const doctorByLegacyId = new Map(
+    doctors.filter((d) => d.legacyStaffId).map((d) => [d.legacyStaffId!, d.id]),
+  );
+
+  const categories = buildDefaultExpenseCategories(nowIso);
+  if (base.expenseCategories && base.expenseCategories.length > 0) {
+    categories.splice(0, categories.length, ...structuredClone(base.expenseCategories));
+  }
+  const catByName = new Map(categories.map((c) => [c.name.toLowerCase(), c]));
+  let extraCatSeq = categories.length + 1;
+  for (const exp of expenses) {
+    const key = String(exp.category || 'Other Administration').toLowerCase();
+    if (!catByName.has(key)) {
+      const created: ExpenseCategoryRecord = {
+        id: `cat-legacy-${extraCatSeq}`,
+        code: `CAT-${String(extraCatSeq).padStart(3, '0')}`,
+        name: String(exp.category || 'Other Administration'),
+        description: 'Upcast legacy expense category',
+        isSystem: false,
+        status: 'Active',
+        createdBy: 'Snapshot Upcast',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      categories.push(created);
+      catByName.set(key, created);
+      extraCatSeq += 1;
+    }
+  }
+
+  const enrichedExpenses = expenses.map((exp) => ({
+    ...exp,
+    categoryId:
+      exp.categoryId ??
+      catByName.get(String(exp.category || 'Other Administration').toLowerCase())?.id ??
+      categories[categories.length - 1]?.id ??
+      null,
+  }));
+
+  const enrichedTreatments: EecpTreatment[] = treatments.map((t) => {
+    const deadline = t.paymentDeadlineDate ?? calculatePaymentDeadlineDate(t.startDate);
+    return {
+      ...t,
+      protocolVersion: t.protocolVersion ?? (t.totalSessionsTarget >= 36 ? 2 : 1),
+      doctorId: t.doctorId ?? (t.assignedDoctorId ? doctorByLegacyId.get(t.assignedDoctorId) ?? null : null),
+      paymentDeadlineDate: deadline,
+      originalPaymentDeadlineDate: t.originalPaymentDeadlineDate ?? deadline,
+      serviceEnrollmentId: t.serviceEnrollmentId ?? t.id,
+    };
+  });
+
+  const serviceEnrollments: ServiceEnrollment[] =
+    base.serviceEnrollments && base.serviceEnrollments.length > 0
+      ? structuredClone(base.serviceEnrollments)
+      : enrichedTreatments.map((t) => {
+          const deadline = t.paymentDeadlineDate ?? calculatePaymentDeadlineDate(t.startDate);
+          return {
+            id: t.id,
+            enrollmentCode: t.treatmentCode,
+            patientId: t.patientId,
+            serviceType: 'EECP',
+            legacyTreatmentId: t.id,
+            assignedDoctorId: t.doctorId ?? null,
+            legacyDoctorStaffId: t.assignedDoctorId,
+            packageFeePaisa: t.packageFeePaisa,
+            discountPaisa: t.discountPaisa,
+            netPackagePaisa: t.netPackagePaisa,
+            startDate: t.startDate,
+            expectedCompletionDate: t.expectedCompletionDate,
+            paymentDeadlineDate: deadline,
+            originalPaymentDeadlineDate: t.originalPaymentDeadlineDate ?? deadline,
+            paymentDeadlineExtendedAt: null,
+            paymentDeadlineExtensionReason: '',
+            paymentDeadlineExtendedBy: null,
+            targetSessions: t.totalSessionsTarget,
+            completedSessionsCount: t.completedSessionsCount,
+            protocolVersion: t.protocolVersion ?? 1,
+            status: t.status,
+            notes: 'Upcast from EECP treatment package',
+            completedAt: t.completedAt,
+            createdAt: t.createdAt,
+            updatedAt: t.updatedAt,
+          };
+        });
+
+  const enrichedPatients = patients.map((p) => ({
+    ...p,
+    assignedDoctorRecordId:
+      p.assignedDoctorRecordId ??
+      (p.assignedDoctorId ? doctorByLegacyId.get(p.assignedDoctorId) ?? null : null),
+    firstConsultationDate: p.firstConsultationDate ?? null,
+  }));
+
+  const enrichedSessions = (base.sessions ?? []).map((s) => ({
+    ...s,
+    protocolVersion: s.protocolVersion ?? (1 as const),
+    expectedDurationMinutes: s.expectedDurationMinutes ?? 60,
+    doctorRecordId:
+      s.doctorRecordId ?? (s.doctorId ? doctorByLegacyId.get(s.doctorId) ?? null : null),
+  }));
+
+  const enrichedAppointments = appointments.map((a) => ({
+    ...a,
+    serviceEnrollmentId: a.serviceEnrollmentId ?? a.treatmentId ?? null,
+    cabinId:
+      a.cabinId ??
+      (a.machineId
+        ? enrichedMachines.find((m) => m.id === a.machineId)?.cabinId ?? null
+        : null),
+    doctorRecordId:
+      a.doctorRecordId ?? (a.doctorId ? doctorByLegacyId.get(a.doctorId) ?? null : null),
+    serviceType:
+      a.serviceType ??
+      (a.appointmentType === 'EECP Session'
+        ? ('EECP' as const)
+        : ('CONSULTATION' as const)),
+    consultationFeePaisa: a.consultationFeePaisa ?? 0,
+  }));
+
+  const settings: ClinicSettings = {
+    ...(base.settings as ClinicSettings),
+    defaultSessionDurations: base.settings?.defaultSessionDurations ?? {
+      session1: 20,
+      session2: 40,
+      session3Plus: 60,
+    },
+    paymentDeadlineDays: base.settings?.paymentDeadlineDays ?? 45,
+    freeConsultationDays: base.settings?.freeConsultationDays ?? 30,
+  };
+
+  return {
+    schemaVersion: 2,
+    settings,
+    mainAdminClaimed: Boolean(base.mainAdminClaimed),
+    users: structuredClone(base.users ?? []).map((u) => {
+      const canonicalRole = toCanonicalRole(u.role);
+      return {
+        ...u,
+        role: canonicalRole,
+        legacyRole:
+          u.legacyRole !== undefined
+            ? u.legacyRole
+            : u.role !== canonicalRole
+              ? u.role
+              : null,
+        permissions: normalizePermissions(u.permissions, canonicalRole),
+      };
+    }),
+    staff,
+    cabins,
+    doctors,
+    expenseCategories: categories,
+    machines: enrichedMachines,
+    seminars: structuredClone(base.seminars ?? []),
+    seminarRegistrations: structuredClone(base.seminarRegistrations ?? []),
+    leadActivities: structuredClone(base.leadActivities ?? []),
+    patients: enrichedPatients,
+    serviceEnrollments,
+    treatments: enrichedTreatments,
+    sessions: enrichedSessions,
+    detoxSessions: structuredClone(base.detoxSessions ?? []),
+    dietCards: structuredClone(base.dietCards ?? []),
+    dietDailyLogs: structuredClone(base.dietDailyLogs ?? []),
+    appointments: enrichedAppointments,
+    bankProviders: structuredClone(base.bankProviders ?? []),
+    mfsProviders: structuredClone(base.mfsProviders ?? []),
+    payments: (base.payments ?? []).map((pay) => ({
+      ...pay,
+      serviceEnrollmentId: pay.serviceEnrollmentId ?? pay.treatmentId ?? null,
+      serviceType: pay.serviceType ?? 'EECP',
+      appointmentId: pay.appointmentId ?? null,
+    })),
+    installments: (base.installments ?? []).map((ins) => ({
+      ...ins,
+      serviceEnrollmentId: ins.serviceEnrollmentId ?? ins.treatmentId ?? null,
+      isLegacy: ins.isLegacy ?? true,
+    })),
+    refunds: (base.refunds ?? []).map((ref) => ({
+      ...ref,
+      serviceEnrollmentId: ref.serviceEnrollmentId ?? ref.treatmentId ?? null,
+      serviceType: ref.serviceType ?? 'EECP',
+      appointmentId: ref.appointmentId ?? null,
+    })),
+    expenses: enrichedExpenses,
+    auditLogs: structuredClone(base.auditLogs ?? []),
+    backups: structuredClone(base.backups ?? []),
+  };
 }
 
 export function getDhakaTodayIso(offsetDays = 0): string {
@@ -92,7 +421,10 @@ export function buildDemoDataset(): ErpDataset {
     patientIdPrefix: 'LHC-P',
     receiptPrefix: 'LHC-RCP',
     defaultPackageFeePaisa: bdtToPaisa(95000),
-    maxSessionsPerPackage: 35,
+    maxSessionsPerPackage: 36,
+    defaultSessionDurations: { session1: 20, session2: 40, session3Plus: 60 },
+    paymentDeadlineDays: 45,
+    freeConsultationDays: 30,
     sessionTimeoutMinutes: 480,
     enforceDuplicateTrxIdCheck: true,
     requireFollowUpReminderAlerts: true,
@@ -107,8 +439,9 @@ export function buildDemoDataset(): ErpDataset {
       name: 'Dr. Mahmudul Hasan',
       email: 'owner@lidheartcenter.com',
       phone: '01711220001',
-      role: 'MAIN_ADMIN',
-      permissions: [...ROLE_DEFAULT_PERMISSIONS.MAIN_ADMIN],
+      role: 'SUPER_ADMIN',
+      legacyRole: 'MAIN_ADMIN',
+      permissions: getDefaultPermissionsForRole('SUPER_ADMIN', 'MAIN_ADMIN'),
       isMainAdmin: true,
       status: 'Active',
       passwordHash: mainAdminHash,
@@ -121,8 +454,9 @@ export function buildDemoDataset(): ErpDataset {
       name: 'Tariqul Islam',
       email: 'sysadmin@lidheartcenter.com',
       phone: '01819220002',
-      role: 'SYSTEM_ADMIN',
-      permissions: [...ROLE_DEFAULT_PERMISSIONS.SYSTEM_ADMIN],
+      role: 'ADMIN',
+      legacyRole: 'SYSTEM_ADMIN',
+      permissions: getDefaultPermissionsForRole('ADMIN', 'SYSTEM_ADMIN'),
       isMainAdmin: false,
       status: 'Active',
       passwordHash: demoStaffHash,
@@ -135,8 +469,9 @@ export function buildDemoDataset(): ErpDataset {
       name: 'Farzana Yasmin',
       email: 'manager@lidheartcenter.com',
       phone: '01715220003',
-      role: 'CLINIC_MANAGER',
-      permissions: [...ROLE_DEFAULT_PERMISSIONS.CLINIC_MANAGER],
+      role: 'MANAGER',
+      legacyRole: 'CLINIC_MANAGER',
+      permissions: getDefaultPermissionsForRole('MANAGER', 'CLINIC_MANAGER'),
       isMainAdmin: false,
       status: 'Active',
       passwordHash: demoStaffHash,
@@ -149,8 +484,9 @@ export function buildDemoDataset(): ErpDataset {
       name: 'Sadia Afrin',
       email: 'reception@lidheartcenter.com',
       phone: '01911220004',
-      role: 'RECEPTIONIST',
-      permissions: [...ROLE_DEFAULT_PERMISSIONS.RECEPTIONIST],
+      role: 'EMPLOYEE',
+      legacyRole: 'RECEPTIONIST',
+      permissions: getDefaultPermissionsForRole('EMPLOYEE', 'RECEPTIONIST'),
       isMainAdmin: false,
       status: 'Active',
       passwordHash: demoStaffHash,
@@ -163,8 +499,9 @@ export function buildDemoDataset(): ErpDataset {
       name: 'Kamrul Ahsan',
       email: 'accounts@lidheartcenter.com',
       phone: '01712220005',
-      role: 'ACCOUNTANT',
-      permissions: [...ROLE_DEFAULT_PERMISSIONS.ACCOUNTANT],
+      role: 'EMPLOYEE',
+      legacyRole: 'ACCOUNTANT',
+      permissions: getDefaultPermissionsForRole('EMPLOYEE', 'ACCOUNTANT'),
       isMainAdmin: false,
       status: 'Active',
       passwordHash: demoStaffHash,
@@ -177,8 +514,9 @@ export function buildDemoDataset(): ErpDataset {
       name: 'Dr. Farhana Rahman',
       email: 'farhana.doc@lidheartcenter.com',
       phone: '01811220006',
-      role: 'DOCTOR',
-      permissions: [...ROLE_DEFAULT_PERMISSIONS.DOCTOR],
+      role: 'EMPLOYEE',
+      legacyRole: 'DOCTOR',
+      permissions: getDefaultPermissionsForRole('EMPLOYEE', 'DOCTOR'),
       isMainAdmin: false,
       status: 'Active',
       passwordHash: demoStaffHash,
@@ -191,8 +529,9 @@ export function buildDemoDataset(): ErpDataset {
       name: 'Nusrat Jahan',
       email: 'nusrat.eecp@lidheartcenter.com',
       phone: '01611220007',
-      role: 'EECP_OPERATOR',
-      permissions: [...ROLE_DEFAULT_PERMISSIONS.EECP_OPERATOR],
+      role: 'EMPLOYEE',
+      legacyRole: 'EECP_OPERATOR',
+      permissions: getDefaultPermissionsForRole('EMPLOYEE', 'EECP_OPERATOR'),
       isMainAdmin: false,
       status: 'Active',
       passwordHash: demoStaffHash,
@@ -674,6 +1013,7 @@ export function buildDemoDataset(): ErpDataset {
       status: cfg.status,
       completedSessionsCount: cfg.completedCount,
       totalSessionsTarget: 35,
+      protocolVersion: 1,
       completedAt: cfg.status === 'Completed' ? `${yesterday}T17:00:00+06:00` : null,
       createdAt: `${cfg.startDate}T10:30:00+06:00`,
       updatedAt: `${today}T09:00:00+06:00`,
@@ -1425,12 +1765,12 @@ export function buildDemoDataset(): ErpDataset {
       timestamp: `${thirtyFiveDaysAgo}T09:05:00+06:00`,
       userId: 'usr-main-1',
       userName: 'Dr. Mahmudul Hasan',
-      userRole: 'MAIN_ADMIN',
+      userRole: 'SUPER_ADMIN',
       action: 'SETTINGS_INITIALIZE',
       module: 'Settings',
       recordType: 'ClinicSettings',
       recordId: 'clinic_settings',
-      description: 'Initialized LID Heart Center Chattogram clinic settings and 35-session EECP policy.',
+      description: 'Initialized LID Heart Center Chattogram clinic settings and EECP policy.',
       previousValues: null,
       newValues: { clinicName: 'LID Heart Center', maxSessionsPerPackage: 35 },
       success: true,
@@ -1443,7 +1783,7 @@ export function buildDemoDataset(): ErpDataset {
       timestamp: `${twentyDaysAgo}T12:45:00+06:00`,
       userId: 'usr-acc-1',
       userName: 'Kamrul Ahsan',
-      userRole: 'ACCOUNTANT',
+      userRole: 'EMPLOYEE',
       action: 'PAYMENT_VERIFY',
       module: 'Payments',
       recordType: 'Payment',
@@ -1461,7 +1801,7 @@ export function buildDemoDataset(): ErpDataset {
       timestamp: `${fiveDaysAgo}T16:00:00+06:00`,
       userId: 'usr-acc-1',
       userName: 'Kamrul Ahsan',
-      userRole: 'ACCOUNTANT',
+      userRole: 'EMPLOYEE',
       action: 'PAYMENT_REJECT',
       module: 'Payments',
       recordType: 'Payment',
@@ -1479,7 +1819,7 @@ export function buildDemoDataset(): ErpDataset {
       timestamp: `${today}T10:05:00+06:00`,
       userId: 'usr-op-1',
       userName: 'Nusrat Jahan',
-      userRole: 'EECP_OPERATOR',
+      userRole: 'EMPLOYEE',
       action: 'SESSION_COMPLETE',
       module: 'EECP',
       recordType: 'EecpSession',
@@ -1515,7 +1855,7 @@ export function buildDemoDataset(): ErpDataset {
     },
   ];
 
-  return {
+  return upcastBackupSnapshot({
     settings,
     mainAdminClaimed,
     users,
@@ -1536,7 +1876,7 @@ export function buildDemoDataset(): ErpDataset {
     expenses,
     auditLogs,
     backups,
-  };
+  });
 }
 
 export function buildProductionDataset(): ErpDataset {
@@ -1559,7 +1899,10 @@ export function buildProductionDataset(): ErpDataset {
     patientIdPrefix: 'LHC-P',
     receiptPrefix: 'LHC-RCP',
     defaultPackageFeePaisa: bdtToPaisa(95000),
-    maxSessionsPerPackage: 35,
+    maxSessionsPerPackage: 36,
+    defaultSessionDurations: { session1: 20, session2: 40, session3Plus: 60 },
+    paymentDeadlineDays: 45,
+    freeConsultationDays: 30,
     sessionTimeoutMinutes: 480,
     enforceDuplicateTrxIdCheck: true,
     requireFollowUpReminderAlerts: true,
@@ -1574,8 +1917,9 @@ export function buildProductionDataset(): ErpDataset {
       name: 'Dr. Mahmudul Hasan',
       email: 'owner@lidheartcenter.com',
       phone: '01711220001',
-      role: 'MAIN_ADMIN',
-      permissions: [...ROLE_DEFAULT_PERMISSIONS.MAIN_ADMIN],
+      role: 'SUPER_ADMIN',
+      legacyRole: 'MAIN_ADMIN',
+      permissions: getDefaultPermissionsForRole('SUPER_ADMIN', 'MAIN_ADMIN'),
       isMainAdmin: true,
       status: 'Active',
       passwordHash: mainAdminClaimed && envMainPass ? hashPassword(envMainPass) : '',
@@ -1644,7 +1988,7 @@ export function buildProductionDataset(): ErpDataset {
       timestamp: nowIso,
       userId: 'usr-main-1',
       userName: 'Dr. Mahmudul Hasan',
-      userRole: 'MAIN_ADMIN',
+      userRole: 'SUPER_ADMIN',
       action: 'SYSTEM_BOOTSTRAP',
       module: 'System',
       recordType: 'ClinicSettings',
@@ -1658,7 +2002,7 @@ export function buildProductionDataset(): ErpDataset {
     },
   ];
 
-  return {
+  return upcastBackupSnapshot({
     settings,
     mainAdminClaimed,
     users,
@@ -1679,7 +2023,7 @@ export function buildProductionDataset(): ErpDataset {
     expenses: [],
     auditLogs,
     backups: [],
-  };
+  });
 }
 
 export function buildInitialDataset(): ErpDataset {

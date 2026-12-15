@@ -3,7 +3,13 @@ import type { NextFunction, Request, Response } from 'express';
 import { hashSessionToken } from '../crypto.ts';
 import { getRepository } from '../store/index.ts';
 import type { StoredUserRecord } from '../seed/demoData.ts';
-import { hasPermission } from '../../shared/rbac.ts';
+import {
+  hasAnyPermission,
+  hasPermission,
+  isSuperAdmin,
+  normalizePermissions,
+  toCanonicalRole,
+} from '../../shared/rbac.ts';
 import type { AuditLog, PermissionKey, UserRecord } from '../../shared/types.ts';
 
 export interface AuthenticatedRequest extends Request {
@@ -13,7 +19,18 @@ export interface AuthenticatedRequest extends Request {
 
 export function sanitizeUser(u: StoredUserRecord): UserRecord {
   const { passwordHash: _omitted, ...safe } = u;
-  return safe;
+  const canonicalRole = toCanonicalRole(safe.role);
+  return {
+    ...safe,
+    role: canonicalRole,
+    legacyRole:
+      safe.legacyRole !== undefined
+        ? safe.legacyRole
+        : safe.role !== canonicalRole
+          ? safe.role
+          : null,
+    permissions: normalizePermissions(safe.permissions, canonicalRole),
+  };
 }
 
 export function getClientIp(req: Request): string {
@@ -116,6 +133,68 @@ export function requirePermission(permission: PermissionKey, moduleName: string)
       );
       res.status(403).json({
         error: `Access denied: your role (${user.role}) does not have permission "${permission}".`,
+      });
+      return;
+    }
+    next();
+  };
+}
+
+export function requireAnyPermission(permissions: readonly PermissionKey[], moduleName: string) {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+    const user = req.authUser;
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!hasAnyPermission(user, permissions)) {
+      const repo = getRepository();
+      await repo.appendAuditLog(
+        buildAuditLog({
+          user,
+          action: 'ACCESS_DENIED',
+          module: moduleName,
+          recordType: 'Permission',
+          recordId: permissions.join('|'),
+          description: `Unauthorized access attempt by ${user.name} (${user.role}) requiring [${permissions.join(', ')}] on ${req.method} ${req.originalUrl}.`,
+          success: false,
+          reason: `Missing permissions: ${permissions.join(', ')}`,
+          ipAddress: getClientIp(req),
+        }),
+      );
+      res.status(403).json({
+        error: `Access denied: your role (${user.role}) does not have required permissions.`,
+      });
+      return;
+    }
+    next();
+  };
+}
+
+export function requireSuperAdmin(moduleName: string) {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+    const user = req.authUser;
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isSuperAdmin(user)) {
+      const repo = getRepository();
+      await repo.appendAuditLog(
+        buildAuditLog({
+          user,
+          action: 'ACCESS_DENIED',
+          module: moduleName,
+          recordType: 'Role',
+          recordId: 'SUPER_ADMIN',
+          description: `Blocked non-Super Admin access attempt by ${user.name} (${user.role}) on ${req.method} ${req.originalUrl}.`,
+          success: false,
+          reason: 'Super Admin (Clinic Owner) role required.',
+          ipAddress: getClientIp(req),
+        }),
+      );
+      res.status(403).json({
+        error: 'Forbidden: Only Super Admin (Clinic Owner) may perform this operation.',
       });
       return;
     }

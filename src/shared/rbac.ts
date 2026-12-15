@@ -1,87 +1,281 @@
-import type { AccountStatus, PermissionKey, UserRecord, UserRole } from './types.ts';
+import type {
+  AccountStatus,
+  CanonicalUserRole,
+  LegacyUserRole,
+  PermissionGroup,
+  PermissionKey,
+  UserRecord,
+} from './types.ts';
 
-export const ALL_PERMISSIONS: PermissionKey[] = [
+export const CANONICAL_ROLES: CanonicalUserRole[] = [
+  'SUPER_ADMIN',
+  'ADMIN',
+  'MANAGER',
+  'EMPLOYEE',
+];
+
+export const ASSIGNABLE_ROLES: Exclude<CanonicalUserRole, 'SUPER_ADMIN'>[] = [
+  'ADMIN',
+  'MANAGER',
+  'EMPLOYEE',
+];
+
+export function toCanonicalRole(role: string): CanonicalUserRole {
+  switch (role) {
+    case 'SUPER_ADMIN':
+    case 'MAIN_ADMIN':
+      return 'SUPER_ADMIN';
+    case 'ADMIN':
+    case 'SYSTEM_ADMIN':
+      return 'ADMIN';
+    case 'MANAGER':
+    case 'CLINIC_MANAGER':
+      return 'MANAGER';
+    case 'EMPLOYEE':
+    case 'RECEPTIONIST':
+    case 'ACCOUNTANT':
+    case 'DOCTOR':
+    case 'EECP_OPERATOR':
+    default:
+      return 'EMPLOYEE';
+  }
+}
+
+export const PERMISSION_GROUPS: PermissionGroup[] = [
+  {
+    id: 'users',
+    label: 'User Management',
+    permissions: [
+      { key: 'users.view', label: 'View ERP Users' },
+      { key: 'users.create', label: 'Create ERP Users' },
+      { key: 'users.edit', label: 'Edit User Roles & Details' },
+      { key: 'users.deactivate', label: 'Deactivate / Suspend Users' },
+      { key: 'users.permissions.manage', label: 'Manage Granular Permissions' },
+    ],
+  },
+  {
+    id: 'patients',
+    label: 'Patient Management',
+    permissions: [
+      { key: 'patients.view', label: 'View Patients & 360° Profiles' },
+      { key: 'patients.create', label: 'Register Patients' },
+      { key: 'patients.edit', label: 'Edit Patient Records & Notes' },
+      { key: 'patients.archive', label: 'Archive Patient Records' },
+    ],
+  },
+  {
+    id: 'eecp',
+    label: 'EECP Therapy (36-Session v2 & 35-Session v1)',
+    permissions: [
+      { key: 'eecp.view', label: 'View EECP Treatments & Sessions' },
+      { key: 'eecp.create', label: 'Create & Manage EECP Packages' },
+      { key: 'eecp.record_session', label: 'Record & Complete EECP Sessions' },
+      { key: 'eecp.correct_session', label: 'Correct Completed Sessions' },
+      { key: 'eecp.manage_machines', label: 'Manage EECP Machines (Owner)', superAdminOnly: true },
+    ],
+  },
+  {
+    id: 'detox',
+    label: 'Detox Medicine (20–25 Sessions)',
+    permissions: [
+      { key: 'detox.view', label: 'View Detox Enrollments & Sessions' },
+      { key: 'detox.create', label: 'Create Detox Enrollments' },
+      { key: 'detox.edit', label: 'Edit Detox Plans' },
+      { key: 'detox.record_session', label: 'Record Detox Sessions' },
+      { key: 'detox.correct_session', label: 'Correct Completed Detox Sessions' },
+    ],
+  },
+  {
+    id: 'diet',
+    label: 'Diet Card & Daily Progress',
+    permissions: [
+      { key: 'diet.view', label: 'View Diet Cards & Logs' },
+      { key: 'diet.create', label: 'Create Patient Diet Cards' },
+      { key: 'diet.edit_plan', label: 'Edit Diet Plans & Goals' },
+      { key: 'diet.record_daily_log', label: 'Record Daily Adherence Logs' },
+      { key: 'diet.review', label: 'Review Diet Card Progress' },
+      { key: 'diet.print', label: 'Print Diet Cards' },
+    ],
+  },
+  {
+    id: 'doctors',
+    label: 'Doctors & Consultation Fees',
+    permissions: [
+      { key: 'doctors.view', label: 'View Doctors Directory' },
+      { key: 'doctors.manage', label: 'Manage Doctors (Owner)', superAdminOnly: true },
+      { key: 'doctors.fees.manage', label: 'Manage Consultation & Renewal Fees (Owner)', superAdminOnly: true },
+    ],
+  },
+  {
+    id: 'cabins',
+    label: 'Cabins & Therapy Suites',
+    permissions: [
+      { key: 'cabins.view', label: 'View Clinic Cabins' },
+      { key: 'cabins.manage', label: 'Manage Cabin Numbers (Owner)', superAdminOnly: true },
+    ],
+  },
+  {
+    id: 'appointments',
+    label: 'Appointments & Scheduling',
+    permissions: [
+      { key: 'appointments.view', label: 'View Appointment Schedule' },
+      { key: 'appointments.create', label: 'Book Appointments' },
+      { key: 'appointments.edit', label: 'Reschedule & Update Appointments' },
+      { key: 'appointments.cancel', label: 'Cancel / Mark No-Show Appointments' },
+    ],
+  },
+  {
+    id: 'payments',
+    label: 'Payments, Installments & Refunds',
+    permissions: [
+      { key: 'payments.view', label: 'View Payments & Receipts' },
+      { key: 'payments.create', label: 'Record Payments & Installments' },
+      { key: 'payments.verify', label: 'Verify / Reject Payments & Refunds' },
+      { key: 'payments.refund', label: 'Initiate Refund Requests' },
+    ],
+  },
+  {
+    id: 'expenses',
+    label: 'Expenses & Categories',
+    permissions: [
+      { key: 'expenses.view', label: 'View Expense Vouchers' },
+      { key: 'expenses.create', label: 'Record Expense Vouchers' },
+      { key: 'expenses.edit', label: 'Edit Pending / Rejected Expenses' },
+      { key: 'expenses.approve', label: 'Approve / Reject Expenses' },
+      { key: 'expenses.categories.manage', label: 'Manage Expense Categories (Owner)', superAdminOnly: true },
+    ],
+  },
+  {
+    id: 'crm_providers_staff',
+    label: 'Seminars, Providers & Staff',
+    permissions: [
+      { key: 'dashboard.view', label: 'View Clinic Dashboard' },
+      { key: 'seminars.view', label: 'View Seminars & Leads' },
+      { key: 'seminars.manage', label: 'Manage Seminars & Leads' },
+      { key: 'leads.convert', label: 'Convert Leads to Patients' },
+      { key: 'providers.view', label: 'View Bank & MFS Providers' },
+      { key: 'providers.manage', label: 'Manage Bank & MFS Providers' },
+      { key: 'staff.view', label: 'View Staff Directory' },
+      { key: 'staff.manage', label: 'Manage Staff Profiles' },
+      { key: 'staff.view_salary', label: 'View & Edit Staff Salaries' },
+    ],
+  },
+  {
+    id: 'reports',
+    label: 'Reports & Exports',
+    permissions: [
+      { key: 'reports.view', label: 'View Financial & Operational Reports' },
+      { key: 'reports.export', label: 'Export Report CSV & Statements' },
+    ],
+  },
+  {
+    id: 'administration',
+    label: 'Administration & Audit',
+    permissions: [
+      { key: 'settings.manage', label: 'Manage Operational Clinic Settings' },
+      { key: 'backup.manage', label: 'Create & Restore Database Backups' },
+      { key: 'audit.view', label: 'View Immutable Audit Logs' },
+      { key: 'demo.reset', label: 'Reset Demo Dataset (Owner)', superAdminOnly: true },
+    ],
+  },
+];
+
+export const ALL_PERMISSIONS: PermissionKey[] = PERMISSION_GROUPS.flatMap((g) =>
+  g.permissions.map((p) => p.key),
+);
+
+export const SUPER_ADMIN_ONLY_PERMISSIONS: ReadonlySet<PermissionKey> = new Set(
+  PERMISSION_GROUPS.flatMap((g) =>
+    g.permissions.filter((p) => p.superAdminOnly).map((p) => p.key),
+  ),
+);
+
+const ALL_PERMISSION_SET = new Set<string>(ALL_PERMISSIONS);
+
+const ADMIN_PERMISSIONS: PermissionKey[] = ALL_PERMISSIONS.filter(
+  (p) => !SUPER_ADMIN_ONLY_PERMISSIONS.has(p),
+);
+
+const MANAGER_PERMISSIONS: PermissionKey[] = [
   'dashboard.view',
   'seminars.view',
   'seminars.manage',
   'leads.convert',
   'patients.view',
-  'patients.manage',
+  'patients.create',
+  'patients.edit',
   'patients.archive',
   'eecp.view',
-  'eecp.manage',
-  'eecp.complete_session',
+  'eecp.create',
+  'eecp.record_session',
   'eecp.correct_session',
+  'detox.view',
+  'detox.create',
+  'detox.edit',
+  'detox.record_session',
+  'detox.correct_session',
+  'diet.view',
+  'diet.create',
+  'diet.edit_plan',
+  'diet.record_daily_log',
+  'diet.review',
+  'diet.print',
+  'doctors.view',
+  'cabins.view',
   'appointments.view',
-  'appointments.manage',
+  'appointments.create',
+  'appointments.edit',
+  'appointments.cancel',
   'payments.view',
   'payments.create',
   'payments.verify',
-  'payments.refund',
   'providers.view',
-  'providers.manage',
   'expenses.view',
   'expenses.create',
+  'expenses.edit',
   'expenses.approve',
   'staff.view',
   'staff.manage',
-  'staff.view_salary',
-  'users.manage',
-  'admin.manage_system_admins',
   'audit.view',
   'reports.view',
-  'settings.manage',
-  'backup.manage',
-  'demo.reset',
+  'reports.export',
 ];
 
-export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
+const EMPLOYEE_DEFAULT_PERMISSIONS: PermissionKey[] = [
+  'dashboard.view',
+  'seminars.view',
+  'seminars.manage',
+  'leads.convert',
+  'patients.view',
+  'patients.create',
+  'patients.edit',
+  'appointments.view',
+  'appointments.create',
+  'appointments.edit',
+  'appointments.cancel',
+  'payments.view',
+  'payments.create',
+  'providers.view',
+  'eecp.view',
+  'detox.view',
+  'diet.view',
+  'doctors.view',
+  'cabins.view',
+];
+
+export const LEGACY_STAFF_PERMISSION_PROFILES: Record<LegacyUserRole, PermissionKey[]> = {
   MAIN_ADMIN: [...ALL_PERMISSIONS],
-  SYSTEM_ADMIN: ALL_PERMISSIONS.filter((p) => p !== 'demo.reset' && p !== 'admin.manage_system_admins'),
-  CLINIC_MANAGER: [
-    'dashboard.view',
-    'seminars.view',
-    'seminars.manage',
-    'leads.convert',
-    'patients.view',
-    'patients.manage',
-    'patients.archive',
-    'eecp.view',
-    'eecp.manage',
-    'eecp.complete_session',
-    'eecp.correct_session',
-    'appointments.view',
-    'appointments.manage',
-    'payments.view',
-    'payments.create',
-    'payments.verify',
-    'providers.view',
-    'expenses.view',
-    'expenses.create',
-    'expenses.approve',
-    'staff.view',
-    'staff.manage',
-    'audit.view',
-    'reports.view',
-  ],
-  RECEPTIONIST: [
-    'dashboard.view',
-    'seminars.view',
-    'seminars.manage',
-    'leads.convert',
-    'patients.view',
-    'patients.manage',
-    'appointments.view',
-    'appointments.manage',
-    'payments.view',
-    'payments.create',
-    'providers.view',
-    'eecp.view',
-  ],
+  SYSTEM_ADMIN: [...ADMIN_PERMISSIONS],
+  CLINIC_MANAGER: [...MANAGER_PERMISSIONS],
+  RECEPTIONIST: [...EMPLOYEE_DEFAULT_PERMISSIONS],
   ACCOUNTANT: [
     'dashboard.view',
     'patients.view',
     'eecp.view',
+    'detox.view',
+    'diet.view',
+    'doctors.view',
+    'cabins.view',
     'payments.view',
     'payments.create',
     'payments.verify',
@@ -90,104 +284,247 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
     'providers.manage',
     'expenses.view',
     'expenses.create',
+    'expenses.edit',
     'expenses.approve',
     'staff.view',
     'staff.view_salary',
     'reports.view',
+    'reports.export',
     'audit.view',
   ],
   DOCTOR: [
     'dashboard.view',
     'patients.view',
-    'patients.manage',
+    'patients.create',
+    'patients.edit',
     'eecp.view',
-    'eecp.manage',
-    'eecp.complete_session',
+    'eecp.create',
+    'eecp.record_session',
+    'detox.view',
+    'detox.create',
+    'detox.edit',
+    'detox.record_session',
+    'diet.view',
+    'diet.create',
+    'diet.edit_plan',
+    'diet.record_daily_log',
+    'diet.review',
+    'diet.print',
+    'doctors.view',
+    'cabins.view',
     'appointments.view',
-    'appointments.manage',
+    'appointments.create',
+    'appointments.edit',
+    'appointments.cancel',
     'seminars.view',
   ],
   EECP_OPERATOR: [
     'dashboard.view',
     'patients.view',
     'eecp.view',
-    'eecp.complete_session',
+    'eecp.record_session',
+    'detox.view',
+    'detox.record_session',
+    'diet.view',
+    'diet.record_daily_log',
+    'diet.print',
+    'doctors.view',
+    'cabins.view',
     'appointments.view',
-    'appointments.manage',
+    'appointments.create',
+    'appointments.edit',
   ],
 };
 
-export const ROLE_LABELS: Record<UserRole, string> = {
-  MAIN_ADMIN: 'Main Admin (Owner)',
-  SYSTEM_ADMIN: 'System Admin',
-  CLINIC_MANAGER: 'Clinic Manager',
-  RECEPTIONIST: 'Receptionist',
-  ACCOUNTANT: 'Accountant',
-  DOCTOR: 'Doctor',
-  EECP_OPERATOR: 'EECP Operator',
+export const ROLE_DEFAULT_PERMISSIONS: Record<CanonicalUserRole, PermissionKey[]> = {
+  SUPER_ADMIN: [...ALL_PERMISSIONS],
+  ADMIN: [...ADMIN_PERMISSIONS],
+  MANAGER: [...MANAGER_PERMISSIONS],
+  EMPLOYEE: [...EMPLOYEE_DEFAULT_PERMISSIONS],
 };
 
-export function hasPermission(user: Pick<UserRecord, 'role' | 'permissions' | 'isMainAdmin' | 'status'>, permission: PermissionKey): boolean {
+export const ROLE_LABELS: Record<CanonicalUserRole, string> = {
+  SUPER_ADMIN: 'Super Admin',
+  ADMIN: 'Admin',
+  MANAGER: 'Manager',
+  EMPLOYEE: 'Employee',
+};
+
+export function getDefaultPermissionsForRole(
+  role: string,
+  legacyRole?: string | null,
+): PermissionKey[] {
+  if (legacyRole && legacyRole in LEGACY_STAFF_PERMISSION_PROFILES) {
+    return [...LEGACY_STAFF_PERMISSION_PROFILES[legacyRole as LegacyUserRole]];
+  }
+  if (role in LEGACY_STAFF_PERMISSION_PROFILES) {
+    return [...LEGACY_STAFF_PERMISSION_PROFILES[role as LegacyUserRole]];
+  }
+  return [...ROLE_DEFAULT_PERMISSIONS[toCanonicalRole(role)]];
+}
+
+const LEGACY_PERMISSION_EXPANSIONS: Record<string, PermissionKey[]> = {
+  'users.manage': [
+    'users.view',
+    'users.create',
+    'users.edit',
+    'users.deactivate',
+    'users.permissions.manage',
+  ],
+  'patients.manage': ['patients.create', 'patients.edit'],
+  'eecp.manage': ['eecp.create'],
+  'eecp.complete_session': ['eecp.record_session'],
+  'appointments.manage': ['appointments.create', 'appointments.edit', 'appointments.cancel'],
+};
+
+/**
+ * Normalizes raw permission arrays (including legacy v1 permission strings) into valid
+ * Phase 2 granular PermissionKey arrays while strictly reserving owner-only keys for SUPER_ADMIN.
+ */
+export function normalizePermissions(
+  rawPermissions: readonly string[] | undefined | null,
+  role?: string,
+): PermissionKey[] {
+  const canonicalRole = role ? toCanonicalRole(role) : 'EMPLOYEE';
+  if (canonicalRole === 'SUPER_ADMIN') {
+    return [...ALL_PERMISSIONS];
+  }
+
+  const out = new Set<PermissionKey>();
+  for (const raw of rawPermissions ?? []) {
+    if (raw in LEGACY_PERMISSION_EXPANSIONS) {
+      for (const expanded of LEGACY_PERMISSION_EXPANSIONS[raw]) {
+        out.add(expanded);
+      }
+      continue;
+    }
+    if (ALL_PERMISSION_SET.has(raw)) {
+      const key = raw as PermissionKey;
+      if (!SUPER_ADMIN_ONLY_PERMISSIONS.has(key)) {
+        out.add(key);
+      }
+    }
+  }
+
+  // Legacy users with expenses.create also held edit access on non-approved vouchers.
+  if (out.has('expenses.create')) {
+    out.add('expenses.edit');
+  }
+  // Legacy users with reports.view retain reports.export.
+  if (out.has('reports.view')) {
+    out.add('reports.export');
+  }
+
+  return ALL_PERMISSIONS.filter((p) => out.has(p));
+}
+
+export function isSuperAdmin(
+  user: Pick<UserRecord, 'role' | 'isMainAdmin'> | null | undefined,
+): boolean {
+  if (!user) return false;
+  return Boolean(user.isMainAdmin || toCanonicalRole(user.role) === 'SUPER_ADMIN');
+}
+
+export function hasPermission(
+  user: Pick<UserRecord, 'role' | 'permissions' | 'isMainAdmin' | 'status'>,
+  permission: PermissionKey,
+): boolean {
   if (user.status !== 'Active') return false;
-  if (user.isMainAdmin || user.role === 'MAIN_ADMIN') return true;
-  return user.permissions.includes(permission);
+  if (isSuperAdmin(user)) return true;
+  if (SUPER_ADMIN_ONLY_PERMISSIONS.has(permission)) return false;
+  return normalizePermissions(user.permissions, user.role).includes(permission);
+}
+
+export function hasAnyPermission(
+  user: Pick<UserRecord, 'role' | 'permissions' | 'isMainAdmin' | 'status'>,
+  permissions: readonly PermissionKey[],
+): boolean {
+  return permissions.some((p) => hasPermission(user, p));
+}
+
+export function hasAllPermissions(
+  user: Pick<UserRecord, 'role' | 'permissions' | 'isMainAdmin' | 'status'>,
+  permissions: readonly PermissionKey[],
+): boolean {
+  return permissions.every((p) => hasPermission(user, p));
+}
+
+export function assertPermissionAssignmentAllowed(
+  actor: Pick<UserRecord, 'role' | 'isMainAdmin'>,
+  permissions: readonly string[],
+): void {
+  if (isSuperAdmin(actor)) return;
+  for (const p of permissions) {
+    if (SUPER_ADMIN_ONLY_PERMISSIONS.has(p as PermissionKey)) {
+      throw new Error(
+        `Forbidden: Only Super Admin may grant ownership master-catalog permission "${p}".`,
+      );
+    }
+  }
 }
 
 /**
- * Enforces strict Main Admin ownership-level protection rules:
- * - No other admin may delete, deactivate, suspend, demote, lock out, or strip permissions of the Main Admin.
- * - Cannot remove or demote the last active Main Admin.
- * - Only Main Admin can create/demote System Admins or perform ownership-level modifications.
+ * Enforces strict SUPER_ADMIN ownership-level protection rules:
+ * - No other user/admin may delete, deactivate, suspend, demote, lock out, or strip permissions of SUPER_ADMIN.
+ * - Cannot remove or demote the last active SUPER_ADMIN.
+ * - Only SUPER_ADMIN can create/edit/deactivate/demote ADMIN accounts or transfer ownership.
  */
 export function assertUserModificationAllowed(params: {
   actor: Pick<UserRecord, 'id' | 'role' | 'isMainAdmin' | 'permissions'>;
   target: Pick<UserRecord, 'id' | 'role' | 'isMainAdmin' | 'status' | 'permissions'>;
   allUsers: Pick<UserRecord, 'id' | 'role' | 'isMainAdmin' | 'status'>[];
-  nextRole?: UserRole;
+  nextRole?: string;
   nextStatus?: AccountStatus;
-  nextPermissions?: PermissionKey[];
+  nextPermissions?: readonly string[];
   isDelete?: boolean;
 }): void {
   const { actor, target, allUsers, nextRole, nextStatus, nextPermissions, isDelete } = params;
-  const actorIsMainAdmin = actor.isMainAdmin || actor.role === 'MAIN_ADMIN';
-  const targetIsMainAdmin = target.isMainAdmin || target.role === 'MAIN_ADMIN';
+  const actorIsSuperAdmin = isSuperAdmin(actor);
+  const targetIsSuperAdmin = isSuperAdmin(target);
+  const nextCanonicalRole = nextRole ? toCanonicalRole(nextRole) : undefined;
+  const targetCanonicalRole = toCanonicalRole(target.role);
 
-  if (targetIsMainAdmin) {
-    if (!actorIsMainAdmin) {
+  if (targetIsSuperAdmin) {
+    if (!actorIsSuperAdmin) {
       throw new Error(
-        'Forbidden: Only the Main Admin (Clinic Owner) can modify the Main Admin account.',
+        'Forbidden: Only the Super Admin (Clinic Owner) can modify the Super Admin account.',
       );
     }
     if (isDelete) {
-      throw new Error('Forbidden: The Main Admin account cannot be deleted.');
+      throw new Error('Forbidden: The Super Admin account cannot be deleted.');
     }
     if (nextStatus && nextStatus !== 'Active') {
-      throw new Error('Forbidden: The Main Admin account cannot be deactivated or suspended.');
+      throw new Error('Forbidden: The Super Admin account cannot be deactivated or suspended.');
     }
-    if (nextRole && nextRole !== 'MAIN_ADMIN') {
-      const otherActiveMainAdmins = allUsers.filter(
-        (u) => u.id !== target.id && (u.isMainAdmin || u.role === 'MAIN_ADMIN') && u.status === 'Active',
+    if (nextCanonicalRole && nextCanonicalRole !== 'SUPER_ADMIN') {
+      const otherActiveSuperAdmins = allUsers.filter(
+        (u) =>
+          u.id !== target.id &&
+          isSuperAdmin(u) &&
+          u.status === 'Active',
       );
-      if (otherActiveMainAdmins.length === 0) {
-        throw new Error('Forbidden: Cannot demote the last active Main Admin.');
+      if (otherActiveSuperAdmins.length === 0) {
+        throw new Error('Forbidden: Cannot demote the last active Super Admin.');
       }
-      throw new Error('Forbidden: Ownership transfer or Main Admin demotion is blocked.');
+      throw new Error('Forbidden: Ownership transfer or Super Admin demotion is blocked.');
     }
-    if (nextPermissions && nextPermissions.length < ALL_PERMISSIONS.length) {
-      throw new Error('Forbidden: Cannot remove permissions from the Main Admin account.');
+    if (nextPermissions) {
+      const normalized = normalizePermissions(nextPermissions, 'SUPER_ADMIN');
+      if (normalized.length < ALL_PERMISSIONS.length) {
+        throw new Error('Forbidden: Cannot remove permissions from the Super Admin account.');
+      }
     }
   }
 
-  // Only Main Admin can promote someone to MAIN_ADMIN or modify SYSTEM_ADMIN role assignments unless authorized
-  if (nextRole === 'MAIN_ADMIN' && !targetIsMainAdmin) {
+  if (nextCanonicalRole === 'SUPER_ADMIN' && !targetIsSuperAdmin) {
     throw new Error('Forbidden: Ownership transfer to another account is restricted.');
   }
 
-  if (
-    (target.role === 'SYSTEM_ADMIN' || nextRole === 'SYSTEM_ADMIN') &&
-    !actorIsMainAdmin &&
-    !actor.permissions.includes('admin.manage_system_admins')
-  ) {
-    throw new Error('Forbidden: Only the Main Admin may manage System Admin accounts.');
+  if ((targetCanonicalRole === 'ADMIN' || nextCanonicalRole === 'ADMIN') && !actorIsSuperAdmin) {
+    throw new Error('Forbidden: Only the Super Admin may manage Admin accounts.');
+  }
+
+  if (nextPermissions) {
+    assertPermissionAssignmentAllowed(actor, nextPermissions);
   }
 }

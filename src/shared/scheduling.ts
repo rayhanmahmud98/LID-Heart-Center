@@ -39,9 +39,11 @@ export function validateAppointmentSlot(params: {
   candidate: {
     id?: string;
     patientId: string;
-    machineId: string;
+    machineId?: string | null;
+    cabinId?: string | null;
     staffId?: string | null;
     doctorId?: string | null;
+    doctorRecordId?: string | null;
     appointmentDate: string;
     startTime: string;
     durationMinutes: number;
@@ -74,9 +76,14 @@ export function validateAppointmentSlot(params: {
 
     if (!intervalsOverlap(startMins, endMins, exStart, exEnd)) continue;
 
-    if (existing.machineId === candidate.machineId) {
+    if (candidate.machineId && existing.machineId && existing.machineId === candidate.machineId) {
       throw new Error(
         `Machine conflict: ${existing.machineName} is already booked from ${existing.startTime} to ${existing.endTime} (${existing.appointmentCode}).`,
+      );
+    }
+    if (candidate.cabinId && existing.cabinId && existing.cabinId === candidate.cabinId) {
+      throw new Error(
+        `Cabin conflict: ${existing.cabinNumber ?? 'Selected cabin'} is already booked from ${existing.startTime} to ${existing.endTime} (${existing.appointmentCode}).`,
       );
     }
     if (existing.patientId === candidate.patientId) {
@@ -89,7 +96,12 @@ export function validateAppointmentSlot(params: {
         `Staff conflict: ${existing.staffName ?? 'Assigned operator'} is already assigned from ${existing.startTime} to ${existing.endTime} (${existing.appointmentCode}).`,
       );
     }
-    if (candidate.doctorId && existing.doctorId && existing.doctorId === candidate.doctorId) {
+    const doctorConflict =
+      (candidate.doctorRecordId &&
+        existing.doctorRecordId &&
+        existing.doctorRecordId === candidate.doctorRecordId) ||
+      (candidate.doctorId && existing.doctorId && existing.doctorId === candidate.doctorId);
+    if (doctorConflict) {
       throw new Error(
         `Doctor conflict: ${existing.doctorName ?? 'Assigned doctor'} is already scheduled from ${existing.startTime} to ${existing.endTime} (${existing.appointmentCode}).`,
       );

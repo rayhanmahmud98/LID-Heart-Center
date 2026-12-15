@@ -1,16 +1,29 @@
 import crypto from 'node:crypto';
 import { computeSha256 } from '../crypto.ts';
-import { buildDemoDataset, buildInitialDataset, type ErpDataset, type StoredUserRecord } from '../seed/demoData.ts';
+import {
+  buildDemoDataset,
+  buildInitialDataset,
+  upcastBackupSnapshot,
+  type ErpDataset,
+  type StoredUserRecord,
+} from '../seed/demoData.ts';
+import { calculatePaymentDeadlineDate } from '../../shared/eecpRules.ts';
 import type {
   Appointment,
   AuditLog,
   BackupRecord,
   BankProvider,
+  Cabin,
   ClinicSettings,
+  DetoxSession,
+  DietCard,
+  DietDailyLog,
+  Doctor,
   EecpMachine,
   EecpSession,
   EecpTreatment,
   Expense,
+  ExpenseCategoryRecord,
   InstallmentPlan,
   MfsProvider,
   Patient,
@@ -19,6 +32,7 @@ import type {
   Seminar,
   SeminarLeadActivity,
   SeminarRegistration,
+  ServiceEnrollment,
   StaffProfile,
 } from '../../shared/types.ts';
 import type { IClinicRepository, IClinicTx, SessionRecord, StorageStatus } from './types.ts';
@@ -34,7 +48,7 @@ export class MemoryPreviewRepository implements IClinicRepository {
   private lockQueue: Promise<void> = Promise.resolve();
 
   constructor(initial?: ErpDataset) {
-    this.data = initial ?? buildInitialDataset();
+    this.data = upcastBackupSnapshot(initial ?? buildInitialDataset());
     if (this.data.backups.length > 0) {
       this.backupSnapshots.set(this.data.backups[0].id, clone(this.data));
     }
@@ -127,12 +141,154 @@ export class MemoryPreviewRepository implements IClinicRepository {
         state.staff[idx] = clone(s);
       },
 
+      listCabins: async () => clone(state.cabins),
+      findCabinById: async (id) => clone(state.cabins.find((c) => c.id === id) ?? null),
+      insertCabin: async (c) => {
+        if (
+          state.cabins.some(
+            (x) => x.cabinNumber.toLowerCase() === c.cabinNumber.toLowerCase(),
+          )
+        ) {
+          throw new Error(`Cabin number "${c.cabinNumber}" already exists.`);
+        }
+        state.cabins.push(clone(c));
+      },
+      updateCabin: async (c) => {
+        const idx = state.cabins.findIndex((x) => x.id === c.id);
+        if (idx === -1) throw new Error('Cabin not found.');
+        if (
+          state.cabins.some(
+            (x) => x.id !== c.id && x.cabinNumber.toLowerCase() === c.cabinNumber.toLowerCase(),
+          )
+        ) {
+          throw new Error(`Cabin number "${c.cabinNumber}" already exists.`);
+        }
+        state.cabins[idx] = clone(c);
+      },
+      deleteCabin: async (id) => {
+        if (
+          state.machines.some((m) => m.cabinId === id) ||
+          state.doctors.some((d) => d.defaultCabinId === id) ||
+          state.appointments.some((a) => a.cabinId === id) ||
+          state.detoxSessions.some((s) => s.cabinId === id)
+        ) {
+          throw new Error(
+            'Cannot delete a cabin that is linked to machines, doctors, appointments, or sessions.',
+          );
+        }
+        const idx = state.cabins.findIndex((x) => x.id === id);
+        if (idx === -1) throw new Error('Cabin not found.');
+        state.cabins.splice(idx, 1);
+      },
+
+      listDoctors: async () => clone(state.doctors),
+      findDoctorById: async (id) => clone(state.doctors.find((d) => d.id === id) ?? null),
+      findDoctorByLegacyStaffId: async (staffId) =>
+        clone(
+          state.doctors.find((d) => d.legacyStaffId === staffId || d.staffProfileId === staffId) ??
+            null,
+        ),
+      insertDoctor: async (d) => {
+        if (state.doctors.some((x) => x.doctorCode === d.doctorCode)) {
+          throw new Error(`Doctor code "${d.doctorCode}" already exists.`);
+        }
+        state.doctors.push(clone(d));
+      },
+      updateDoctor: async (d) => {
+        const idx = state.doctors.findIndex((x) => x.id === d.id);
+        if (idx === -1) throw new Error('Doctor record not found.');
+        state.doctors[idx] = clone(d);
+      },
+      deleteDoctor: async (id) => {
+        const doc = state.doctors.find((d) => d.id === id);
+        if (!doc) throw new Error('Doctor record not found.');
+        if (
+          state.patients.some(
+            (p) =>
+              p.assignedDoctorRecordId === id ||
+              (doc.legacyStaffId && p.assignedDoctorId === doc.legacyStaffId),
+          ) ||
+          state.serviceEnrollments.some((se) => se.assignedDoctorId === id) ||
+          state.treatments.some((t) => t.doctorId === id) ||
+          state.sessions.some((s) => s.doctorRecordId === id) ||
+          state.detoxSessions.some((ds) => ds.doctorId === id) ||
+          state.dietCards.some((dc) => dc.assignedDoctorId === id) ||
+          state.appointments.some((a) => a.doctorRecordId === id)
+        ) {
+          throw new Error(
+            'Cannot delete doctor because clinical, enrollment, or appointment records reference this doctor.',
+          );
+        }
+        state.doctors = state.doctors.filter((d) => d.id !== id);
+      },
+
+      listExpenseCategories: async () => clone(state.expenseCategories),
+      findExpenseCategoryById: async (id) =>
+        clone(state.expenseCategories.find((c) => c.id === id) ?? null),
+      findExpenseCategoryByName: async (name) =>
+        clone(
+          state.expenseCategories.find(
+            (c) => c.name.toLowerCase() === name.trim().toLowerCase(),
+          ) ?? null,
+        ),
+      insertExpenseCategory: async (cat) => {
+        if (
+          state.expenseCategories.some(
+            (c) => c.name.toLowerCase() === cat.name.trim().toLowerCase(),
+          )
+        ) {
+          throw new Error(`Expense category "${cat.name}" already exists.`);
+        }
+        state.expenseCategories.push(clone(cat));
+      },
+      updateExpenseCategory: async (cat) => {
+        const idx = state.expenseCategories.findIndex((c) => c.id === cat.id);
+        if (idx === -1) throw new Error('Expense category not found.');
+        state.expenseCategories[idx] = clone(cat);
+      },
+      deleteExpenseCategory: async (id) => {
+        const cat = state.expenseCategories.find((c) => c.id === id);
+        if (!cat) throw new Error('Expense category not found.');
+        if (
+          state.expenses.some(
+            (e) => e.categoryId === id || e.category.toLowerCase() === cat.name.toLowerCase(),
+          )
+        ) {
+          throw new Error(
+            'Cannot delete expense category because historical expense records reference it.',
+          );
+        }
+        state.expenseCategories = state.expenseCategories.filter((c) => c.id !== id);
+      },
+
       listMachines: async () => clone(state.machines),
       findMachineById: async (id) => clone(state.machines.find((m) => m.id === id) ?? null),
+      insertMachine: async (m) => {
+        if (state.machines.some((x) => x.code.toLowerCase() === m.code.toLowerCase())) {
+          throw new Error(`Machine code "${m.code}" already exists.`);
+        }
+        state.machines.push(clone(m));
+      },
       updateMachine: async (m) => {
         const idx = state.machines.findIndex((x) => x.id === m.id);
         if (idx === -1) throw new Error('Machine not found.');
+        if (state.machines.some((x) => x.id !== m.id && x.code.toLowerCase() === m.code.toLowerCase())) {
+          throw new Error(`Machine code "${m.code}" already exists.`);
+        }
         state.machines[idx] = clone(m);
+      },
+      deleteMachine: async (id) => {
+        if (
+          state.sessions.some((s) => s.machineId === id) ||
+          state.appointments.some((a) => a.machineId === id)
+        ) {
+          throw new Error(
+            'Cannot delete EECP machine because historical sessions or appointments reference it.',
+          );
+        }
+        const idx = state.machines.findIndex((x) => x.id === id);
+        if (idx === -1) throw new Error('Machine not found.');
+        state.machines.splice(idx, 1);
       },
 
       listSeminars: async () => clone(state.seminars),
@@ -185,15 +341,86 @@ export class MemoryPreviewRepository implements IClinicRepository {
         state.patients[idx] = clone(p);
       },
 
+      listServiceEnrollments: async (patientId) =>
+        clone(
+          patientId
+            ? state.serviceEnrollments.filter((se) => se.patientId === patientId)
+            : state.serviceEnrollments,
+        ),
+      findServiceEnrollmentById: async (id) =>
+        clone(state.serviceEnrollments.find((se) => se.id === id) ?? null),
+      insertServiceEnrollment: async (se) => {
+        state.serviceEnrollments.unshift(clone(se));
+      },
+      updateServiceEnrollment: async (se) => {
+        const idx = state.serviceEnrollments.findIndex((x) => x.id === se.id);
+        if (idx === -1) throw new Error('Service enrollment not found.');
+        state.serviceEnrollments[idx] = clone(se);
+      },
+
       listTreatments: async () => clone(state.treatments),
       findTreatmentById: async (id) => clone(state.treatments.find((t) => t.id === id) ?? null),
       insertTreatment: async (t) => {
-        state.treatments.unshift(clone(t));
+        const deadline = t.paymentDeadlineDate ?? calculatePaymentDeadlineDate(t.startDate);
+        const enriched: EecpTreatment = {
+          ...clone(t),
+          protocolVersion: t.protocolVersion ?? (t.totalSessionsTarget >= 36 ? 2 : 1),
+          paymentDeadlineDate: deadline,
+          originalPaymentDeadlineDate: t.originalPaymentDeadlineDate ?? deadline,
+          serviceEnrollmentId: t.serviceEnrollmentId ?? t.id,
+        };
+        state.treatments.unshift(enriched);
+        if (!state.serviceEnrollments.some((se) => se.id === enriched.id)) {
+          const doc = enriched.assignedDoctorId
+            ? state.doctors.find((d) => d.legacyStaffId === enriched.assignedDoctorId)
+            : undefined;
+          state.serviceEnrollments.unshift({
+            id: enriched.id,
+            enrollmentCode: enriched.treatmentCode,
+            patientId: enriched.patientId,
+            serviceType: 'EECP',
+            legacyTreatmentId: enriched.id,
+            assignedDoctorId: enriched.doctorId ?? doc?.id ?? null,
+            legacyDoctorStaffId: enriched.assignedDoctorId,
+            packageFeePaisa: enriched.packageFeePaisa,
+            discountPaisa: enriched.discountPaisa,
+            netPackagePaisa: enriched.netPackagePaisa,
+            startDate: enriched.startDate,
+            expectedCompletionDate: enriched.expectedCompletionDate,
+            paymentDeadlineDate: deadline,
+            originalPaymentDeadlineDate: enriched.originalPaymentDeadlineDate ?? deadline,
+            paymentDeadlineExtendedAt: null,
+            paymentDeadlineExtensionReason: '',
+            paymentDeadlineExtendedBy: null,
+            targetSessions: enriched.totalSessionsTarget,
+            completedSessionsCount: enriched.completedSessionsCount,
+            protocolVersion: enriched.protocolVersion ?? 1,
+            status: enriched.status,
+            notes: 'Synced EECP enrollment',
+            completedAt: enriched.completedAt,
+            createdAt: enriched.createdAt,
+            updatedAt: enriched.updatedAt,
+          });
+        }
       },
       updateTreatment: async (t) => {
         const idx = state.treatments.findIndex((x) => x.id === t.id);
         if (idx === -1) throw new Error('Treatment not found.');
         state.treatments[idx] = clone(t);
+        const seIdx = state.serviceEnrollments.findIndex(
+          (se) => se.id === t.id || se.legacyTreatmentId === t.id,
+        );
+        if (seIdx !== -1) {
+          state.serviceEnrollments[seIdx] = {
+            ...state.serviceEnrollments[seIdx],
+            status: t.status,
+            completedSessionsCount: t.completedSessionsCount,
+            completedAt: t.completedAt,
+            assignedDoctorId: t.doctorId ?? state.serviceEnrollments[seIdx].assignedDoctorId,
+            legacyDoctorStaffId: t.assignedDoctorId,
+            updatedAt: t.updatedAt,
+          };
+        }
       },
 
       listSessions: async (treatmentId) =>
@@ -206,6 +433,63 @@ export class MemoryPreviewRepository implements IClinicRepository {
         const idx = state.sessions.findIndex((x) => x.id === s.id);
         if (idx === -1) throw new Error('Session not found.');
         state.sessions[idx] = clone(s);
+      },
+
+      listDetoxSessions: async (enrollmentId) =>
+        clone(
+          enrollmentId
+            ? state.detoxSessions.filter((s) => s.enrollmentId === enrollmentId)
+            : state.detoxSessions,
+        ),
+      findDetoxSessionById: async (id) =>
+        clone(state.detoxSessions.find((s) => s.id === id) ?? null),
+      insertDetoxSession: async (s) => {
+        state.detoxSessions.push(clone(s));
+      },
+      updateDetoxSession: async (s) => {
+        const idx = state.detoxSessions.findIndex((x) => x.id === s.id);
+        if (idx === -1) throw new Error('Detox session not found.');
+        state.detoxSessions[idx] = clone(s);
+      },
+
+      listDietCards: async (patientId) =>
+        clone(
+          patientId
+            ? state.dietCards.filter((c) => c.patientId === patientId)
+            : state.dietCards,
+        ),
+      findDietCardById: async (id) => clone(state.dietCards.find((c) => c.id === id) ?? null),
+      insertDietCard: async (card) => {
+        state.dietCards.unshift(clone(card));
+      },
+      updateDietCard: async (card) => {
+        const idx = state.dietCards.findIndex((x) => x.id === card.id);
+        if (idx === -1) throw new Error('Diet card not found.');
+        state.dietCards[idx] = clone(card);
+      },
+
+      listDietDailyLogs: async (dietCardId) =>
+        clone(
+          dietCardId
+            ? state.dietDailyLogs.filter((l) => l.dietCardId === dietCardId)
+            : state.dietDailyLogs,
+        ),
+      findDietDailyLogById: async (id) =>
+        clone(state.dietDailyLogs.find((l) => l.id === id) ?? null),
+      insertDietDailyLog: async (log) => {
+        if (
+          state.dietDailyLogs.some(
+            (l) => l.dietCardId === log.dietCardId && l.logDate === log.logDate,
+          )
+        ) {
+          throw new Error(`Daily log for ${log.logDate} already exists on this diet card.`);
+        }
+        state.dietDailyLogs.unshift(clone(log));
+      },
+      updateDietDailyLog: async (log) => {
+        const idx = state.dietDailyLogs.findIndex((x) => x.id === log.id);
+        if (idx === -1) throw new Error('Diet daily log not found.');
+        state.dietDailyLogs[idx] = clone(log);
       },
 
       acquireAppointmentDateLock: async () => {
@@ -274,7 +558,11 @@ export class MemoryPreviewRepository implements IClinicRepository {
             `Duplicate External TrxID "${p.externalTrxId}" detected for the selected provider.`,
           );
         }
-        state.payments.unshift(clone(p));
+        state.payments.unshift({
+          ...clone(p),
+          serviceEnrollmentId: p.serviceEnrollmentId ?? (p.treatmentId || null),
+          serviceType: p.serviceType ?? 'EECP',
+        });
       },
       updatePayment: async (p) => {
         const idx = state.payments.findIndex((x) => x.id === p.id);
@@ -285,13 +573,18 @@ export class MemoryPreviewRepository implements IClinicRepository {
       listInstallments: async (treatmentId) =>
         clone(
           treatmentId
-            ? state.installments.filter((i) => i.treatmentId === treatmentId)
+            ? state.installments.filter(
+                (i) => i.treatmentId === treatmentId || i.serviceEnrollmentId === treatmentId,
+              )
             : state.installments,
         ),
       findInstallmentById: async (id) =>
         clone(state.installments.find((i) => i.id === id) ?? null),
       insertInstallment: async (ins) => {
-        state.installments.push(clone(ins));
+        state.installments.push({
+          ...clone(ins),
+          serviceEnrollmentId: ins.serviceEnrollmentId ?? (ins.treatmentId || null),
+        });
       },
       updateInstallment: async (ins) => {
         const idx = state.installments.findIndex((x) => x.id === ins.id);
@@ -302,7 +595,11 @@ export class MemoryPreviewRepository implements IClinicRepository {
       listRefunds: async () => clone(state.refunds),
       findRefundById: async (id) => clone(state.refunds.find((r) => r.id === id) ?? null),
       insertRefund: async (r) => {
-        state.refunds.unshift(clone(r));
+        state.refunds.unshift({
+          ...clone(r),
+          serviceEnrollmentId: r.serviceEnrollmentId ?? (r.treatmentId || null),
+          serviceType: r.serviceType ?? 'EECP',
+        });
       },
       updateRefund: async (r) => {
         const idx = state.refunds.findIndex((x) => x.id === r.id);
@@ -313,12 +610,32 @@ export class MemoryPreviewRepository implements IClinicRepository {
       listExpenses: async () => clone(state.expenses),
       findExpenseById: async (id) => clone(state.expenses.find((e) => e.id === id) ?? null),
       insertExpense: async (e) => {
-        state.expenses.unshift(clone(e));
+        const matchedCat =
+          (e.categoryId
+            ? state.expenseCategories.find((c) => c.id === e.categoryId)
+            : undefined) ??
+          state.expenseCategories.find(
+            (c) => c.name.toLowerCase() === String(e.category).toLowerCase(),
+          );
+        state.expenses.unshift({
+          ...clone(e),
+          categoryId: matchedCat?.id ?? e.categoryId ?? null,
+        });
       },
       updateExpense: async (e) => {
         const idx = state.expenses.findIndex((x) => x.id === e.id);
         if (idx === -1) throw new Error('Expense not found.');
-        state.expenses[idx] = clone(e);
+        const matchedCat =
+          (e.categoryId
+            ? state.expenseCategories.find((c) => c.id === e.categoryId)
+            : undefined) ??
+          state.expenseCategories.find(
+            (c) => c.name.toLowerCase() === String(e.category).toLowerCase(),
+          );
+        state.expenses[idx] = {
+          ...clone(e),
+          categoryId: matchedCat?.id ?? e.categoryId ?? null,
+        };
       },
 
       listAuditLogs: async (limit) =>
@@ -429,7 +746,7 @@ export class MemoryPreviewRepository implements IClinicRepository {
         }
       }
       const existingBackups = clone(this.data.backups);
-      this.data = clone(stored);
+      this.data = upcastBackupSnapshot(stored);
       this.data.backups = existingBackups.map((b) =>
         b.id === backupId ? { ...b, status: 'Restored' } : b,
       );

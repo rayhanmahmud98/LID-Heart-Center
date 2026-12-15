@@ -4,11 +4,17 @@ import type {
   AuditLog,
   BackupRecord,
   BankProvider,
+  Cabin,
   ClinicSettings,
+  DetoxSession,
+  DietCard,
+  DietDailyLog,
+  Doctor,
   EecpMachine,
   EecpSession,
   EecpTreatment,
   Expense,
+  ExpenseCategoryRecord,
   InstallmentPlan,
   MfsProvider,
   Patient,
@@ -17,6 +23,7 @@ import type {
   Seminar,
   SeminarLeadActivity,
   SeminarRegistration,
+  ServiceEnrollment,
   StaffProfile,
 } from '../../shared/types.ts';
 
@@ -43,13 +50,20 @@ export interface ClinicContext {
   mainAdminClaimed: boolean;
   users: StoredUserRecord[];
   staff: StaffProfile[];
+  cabins: Cabin[];
+  doctors: Doctor[];
+  expenseCategories: ExpenseCategoryRecord[];
   machines: EecpMachine[];
   seminars: Seminar[];
   seminarRegistrations: SeminarRegistration[];
   leadActivities: SeminarLeadActivity[];
   patients: Patient[];
+  serviceEnrollments: ServiceEnrollment[];
   treatments: EecpTreatment[];
   sessions: EecpSession[];
+  detoxSessions: DetoxSession[];
+  dietCards: DietCard[];
+  dietDailyLogs: DietDailyLog[];
   appointments: Appointment[];
   bankProviders: BankProvider[];
   mfsProviders: MfsProvider[];
@@ -65,7 +79,9 @@ export interface IClinicRepository {
   getStorageStatus(): Promise<StorageStatus>;
   withTransaction<T>(fn: (tx: IClinicTx) => Promise<T>): Promise<T>;
   createSession(session: SessionRecord): Promise<void>;
-  findActiveSessionByTokenHash(tokenHash: string): Promise<{ session: SessionRecord; user: StoredUserRecord } | null>;
+  findActiveSessionByTokenHash(
+    tokenHash: string,
+  ): Promise<{ session: SessionRecord; user: StoredUserRecord } | null>;
   revokeSession(tokenHash: string): Promise<void>;
   revokeUserSessions(userId: string): Promise<void>;
   appendAuditLog(log: AuditLog): Promise<void>;
@@ -91,9 +107,31 @@ export interface IClinicTx {
   insertStaff(staff: StaffProfile): Promise<void>;
   updateStaff(staff: StaffProfile): Promise<void>;
 
+  listCabins(): Promise<Cabin[]>;
+  findCabinById(id: string): Promise<Cabin | null>;
+  insertCabin(cabin: Cabin): Promise<void>;
+  updateCabin(cabin: Cabin): Promise<void>;
+  deleteCabin(id: string): Promise<void>;
+
+  listDoctors(): Promise<Doctor[]>;
+  findDoctorById(id: string): Promise<Doctor | null>;
+  findDoctorByLegacyStaffId(staffId: string): Promise<Doctor | null>;
+  insertDoctor(doctor: Doctor): Promise<void>;
+  updateDoctor(doctor: Doctor): Promise<void>;
+  deleteDoctor(id: string): Promise<void>;
+
+  listExpenseCategories(): Promise<ExpenseCategoryRecord[]>;
+  findExpenseCategoryById(id: string): Promise<ExpenseCategoryRecord | null>;
+  findExpenseCategoryByName(name: string): Promise<ExpenseCategoryRecord | null>;
+  insertExpenseCategory(cat: ExpenseCategoryRecord): Promise<void>;
+  updateExpenseCategory(cat: ExpenseCategoryRecord): Promise<void>;
+  deleteExpenseCategory(id: string): Promise<void>;
+
   listMachines(): Promise<EecpMachine[]>;
   findMachineById(id: string): Promise<EecpMachine | null>;
+  insertMachine(machine: EecpMachine): Promise<void>;
   updateMachine(machine: EecpMachine): Promise<void>;
+  deleteMachine(id: string): Promise<void>;
 
   listSeminars(): Promise<Seminar[]>;
   findSeminarById(id: string): Promise<Seminar | null>;
@@ -114,6 +152,11 @@ export interface IClinicTx {
   insertPatient(patient: Patient): Promise<void>;
   updatePatient(patient: Patient): Promise<void>;
 
+  listServiceEnrollments(patientId?: string): Promise<ServiceEnrollment[]>;
+  findServiceEnrollmentById(id: string): Promise<ServiceEnrollment | null>;
+  insertServiceEnrollment(enrollment: ServiceEnrollment): Promise<void>;
+  updateServiceEnrollment(enrollment: ServiceEnrollment): Promise<void>;
+
   listTreatments(): Promise<EecpTreatment[]>;
   findTreatmentById(id: string): Promise<EecpTreatment | null>;
   insertTreatment(treatment: EecpTreatment): Promise<void>;
@@ -123,6 +166,21 @@ export interface IClinicTx {
   findSessionById(id: string): Promise<EecpSession | null>;
   insertSession(session: EecpSession): Promise<void>;
   updateSession(session: EecpSession): Promise<void>;
+
+  listDetoxSessions(enrollmentId?: string): Promise<DetoxSession[]>;
+  findDetoxSessionById(id: string): Promise<DetoxSession | null>;
+  insertDetoxSession(session: DetoxSession): Promise<void>;
+  updateDetoxSession(session: DetoxSession): Promise<void>;
+
+  listDietCards(patientId?: string): Promise<DietCard[]>;
+  findDietCardById(id: string): Promise<DietCard | null>;
+  insertDietCard(card: DietCard): Promise<void>;
+  updateDietCard(card: DietCard): Promise<void>;
+
+  listDietDailyLogs(dietCardId?: string): Promise<DietDailyLog[]>;
+  findDietDailyLogById(id: string): Promise<DietDailyLog | null>;
+  insertDietDailyLog(log: DietDailyLog): Promise<void>;
+  updateDietDailyLog(log: DietDailyLog): Promise<void>;
 
   acquireAppointmentDateLock(appointmentDate: string): Promise<void>;
   listAppointments(): Promise<Appointment[]>;

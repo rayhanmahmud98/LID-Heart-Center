@@ -26,17 +26,26 @@ router.get('/', requireAuth, requirePermission('expenses.view', 'Expenses'), asy
     const status = String(req.query.status ?? '').trim();
 
     const repo = getRepository();
-    const expenses = await repo.withTransaction(async (tx) => tx.listExpenses());
+    const { expenses, categories } = await repo.withTransaction(async (tx) => {
+      const [expList, catList] = await Promise.all([
+        tx.listExpenses(),
+        tx.listExpenseCategories(),
+      ]);
+      return { expenses: expList, categories: catList };
+    });
 
     const filtered = expenses.filter((e) => {
-      if (category && category !== 'ALL' && e.category !== category) return false;
+      if (category && category !== 'ALL' && e.category !== category && e.categoryId !== category) {
+        return false;
+      }
       if (status && status !== 'ALL' && e.status !== status) return false;
       if (!q) return true;
       return (
         e.voucherNumber.toLowerCase().includes(q) ||
         e.expenseCode.toLowerCase().includes(q) ||
         e.description.toLowerCase().includes(q) ||
-        e.paidTo.toLowerCase().includes(q)
+        e.paidTo.toLowerCase().includes(q) ||
+        e.category.toLowerCase().includes(q)
       );
     });
 
@@ -47,6 +56,7 @@ router.get('/', requireAuth, requirePermission('expenses.view', 'Expenses'), asy
 
     res.json({
       expenses: filtered,
+      categories,
       categorySummary: Array.from(categoryTotals.entries()).map(([cat, totalPaisa]) => ({
         category: cat,
         totalPaisa,
@@ -65,12 +75,38 @@ router.post('/', requireAuth, requirePermission('expenses.create', 'Expenses'), 
     return;
   }
 
+  if (!parsed.data.categoryId && !parsed.data.category) {
+    res.status(400).json({ error: 'Expense category is required.' });
+    return;
+  }
+
   const repo = getRepository();
   const actor = req.authUser!;
 
   try {
-    const expense = await repo.withTransaction(async (tx) => {
-      const existing = await tx.listExpenses();
+    const result = await repo.withTransaction(async (tx) => {
+      const [existing, categories] = await Promise.all([
+        tx.listExpenses(),
+        tx.listExpenseCategories(),
+      ]);
+
+      const catMatch = parsed.data.categoryId
+        ? categories.find((c) => c.id === parsed.data.categoryId)
+        : categories.find(
+            (c) =>
+              c.name.toLowerCase() === parsed.data.category!.trim().toLowerCase() ||
+              c.code.toLowerCase() === parsed.data.category!.trim().toLowerCase(),
+          );
+      if (!catMatch) {
+        return { status: 400 as const, error: 'Selected expense category does not exist.' };
+      }
+      if (catMatch.status === 'Inactive') {
+        return {
+          status: 409 as const,
+          error: `Expense category "${catMatch.name}" is Inactive and cannot be used for new expenses.`,
+        };
+      }
+
       const seq = nextSequenceFromCodes(existing.map((e) => e.expenseCode));
       const vchSeq = nextSequenceFromCodes(existing.map((e) => e.voucherNumber));
       const created = {
@@ -78,7 +114,8 @@ router.post('/', requireAuth, requirePermission('expenses.create', 'Expenses'), 
         expenseCode: `EXP-${String(seq).padStart(4, '0')}`,
         voucherNumber: `VCH-${getDhakaYear()}-${String(vchSeq).padStart(4, '0')}`,
         expenseDate: parsed.data.expenseDate,
-        category: parsed.data.category,
+        category: catMatch.name,
+        categoryId: catMatch.id,
         description: parsed.data.description,
         amountPaisa: bdtToPaisa(parsed.data.amountBdt),
         paymentMethod: parsed.data.paymentMethod,
@@ -103,20 +140,31 @@ router.post('/', requireAuth, requirePermission('expenses.create', 'Expenses'), 
           recordType: 'Expense',
           recordId: created.id,
           description: `Recorded expense ${created.voucherNumber} (${created.category}) for ${created.paidTo}.`,
-          newValues: { voucherNumber: created.voucherNumber, amountPaisa: created.amountPaisa, status: created.status },
+          newValues: {
+            voucherNumber: created.voucherNumber,
+            category: created.category,
+            categoryId: created.categoryId,
+            amountPaisa: created.amountPaisa,
+            status: created.status,
+          },
           success: true,
           ipAddress: getClientIp(req),
         }),
       );
-      return created;
+      return { status: 201 as const, expense: created };
     });
-    res.status(201).json({ expense });
+
+    if (result.status !== 201) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ expense: result.expense });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to record expense.' });
   }
 });
 
-router.patch('/:id', requireAuth, requirePermission('expenses.create', 'Expenses'), async (req: AuthenticatedRequest, res) => {
+router.patch('/:id', requireAuth, requirePermission('expenses.edit', 'Expenses'), async (req: AuthenticatedRequest, res) => {
   const parsed = expenseCreateSchema.partial().safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid expense update' });
@@ -127,18 +175,43 @@ router.patch('/:id', requireAuth, requirePermission('expenses.create', 'Expenses
   const actor = req.authUser!;
 
   try {
-    const updated = await repo.withTransaction(async (tx) => {
+    const result = await repo.withTransaction(async (tx) => {
       const existing = await tx.findExpenseById(String(req.params.id));
-      if (!existing) throw new Error('Expense not found.');
+      if (!existing) return { status: 404 as const, error: 'Expense not found.' };
       if (existing.status === 'Approved') {
-        throw new Error('Approved expense records cannot be edited or deleted.');
+        return { status: 409 as const, error: 'Approved expense records cannot be edited or deleted.' };
+      }
+
+      let nextCategory = existing.category;
+      let nextCategoryId = existing.categoryId ?? null;
+      if (parsed.data.categoryId !== undefined || parsed.data.category !== undefined) {
+        const categories = await tx.listExpenseCategories();
+        const catMatch = parsed.data.categoryId
+          ? categories.find((c) => c.id === parsed.data.categoryId)
+          : categories.find(
+              (c) =>
+                c.name.toLowerCase() === (parsed.data.category ?? '').trim().toLowerCase() ||
+                c.code.toLowerCase() === (parsed.data.category ?? '').trim().toLowerCase(),
+            );
+        if (!catMatch) {
+          return { status: 400 as const, error: 'Selected expense category does not exist.' };
+        }
+        if (catMatch.status === 'Inactive') {
+          return {
+            status: 409 as const,
+            error: `Expense category "${catMatch.name}" is Inactive and cannot be assigned.`,
+          };
+        }
+        nextCategory = catMatch.name;
+        nextCategoryId = catMatch.id;
       }
 
       const wasRejected = existing.status === 'Rejected';
       const next = {
         ...existing,
         expenseDate: parsed.data.expenseDate ?? existing.expenseDate,
-        category: parsed.data.category ?? existing.category,
+        category: nextCategory,
+        categoryId: nextCategoryId,
         description: parsed.data.description ?? existing.description,
         amountPaisa: parsed.data.amountBdt !== undefined ? bdtToPaisa(parsed.data.amountBdt) : existing.amountPaisa,
         paymentMethod: parsed.data.paymentMethod ?? existing.paymentMethod,
@@ -176,9 +249,14 @@ router.patch('/:id', requireAuth, requirePermission('expenses.create', 'Expenses
           ipAddress: getClientIp(req),
         }),
       );
-      return next;
+      return { status: 200 as const, expense: next };
     });
-    res.json({ expense: updated });
+
+    if (result.status !== 200) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ expense: result.expense });
   } catch (err) {
     res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to update expense.' });
   }

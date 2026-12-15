@@ -6,6 +6,7 @@ import {
   calculateNetOperatingCashPaisa,
   calculateRemainingBalancePaisa,
 } from '../../shared/money.ts';
+import { evaluatePaymentDeadline } from '../../shared/serviceRules.ts';
 
 const router = Router();
 
@@ -20,6 +21,9 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
         patients,
         treatments,
         sessions,
+        serviceEnrollments,
+        detoxSessions,
+        dietCards,
         appointments,
         payments,
         installments,
@@ -27,10 +31,14 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
         expenses,
         registrations,
         machines,
+        settings,
       ] = await Promise.all([
         tx.listPatients(),
         tx.listTreatments(),
         tx.listSessions(),
+        tx.listServiceEnrollments(),
+        tx.listDetoxSessions(),
+        tx.listDietCards(),
         tx.listAppointments(),
         tx.listPayments(),
         tx.listInstallments(),
@@ -38,6 +46,7 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
         tx.listExpenses(),
         tx.listSeminarRegistrations(),
         tx.listMachines(),
+        tx.getSettings(),
       ]);
 
       const totalPatients = patients.filter((p) => p.status !== 'Archived').length;
@@ -53,6 +62,7 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
         .slice(0, 6);
 
       const todaysSessions = sessions.filter((s) => s.sessionDate === today);
+      const todaysDetoxSessions = detoxSessions.filter((ds) => ds.sessionDate === today);
 
       const verifiedPayments = payments.filter((p) => p.verificationStatus === 'Verified');
       const pendingVerificationPayments = payments.filter(
@@ -71,9 +81,23 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
         .filter((r) => r.verificationStatus === 'Verified' && r.refundDate.startsWith(currentMonth))
         .reduce((acc, r) => acc + r.amountPaisa, 0);
 
-      const monthlyPackageSalesPaisa = treatments
-        .filter((t) => t.startDate.startsWith(currentMonth))
-        .reduce((acc, t) => acc + t.netPackagePaisa, 0);
+      const monthlyPackageSalesPaisa =
+        (serviceEnrollments.length > 0
+          ? serviceEnrollments
+              .filter((se) => se.startDate.startsWith(currentMonth))
+              .reduce((acc, se) => acc + se.netPackagePaisa, 0)
+          : treatments
+              .filter((t) => t.startDate.startsWith(currentMonth))
+              .reduce((acc, t) => acc + t.netPackagePaisa, 0)) +
+        appointments
+          .filter(
+            (a) =>
+              a.appointmentType === 'Doctor Consultation' &&
+              a.status !== 'Cancelled' &&
+              a.status !== 'No Show' &&
+              a.appointmentDate.startsWith(currentMonth),
+          )
+          .reduce((acc, a) => acc + (a.consultationFeePaisa ?? 0), 0);
 
       const monthlyExpensesPaisa = expenses
         .filter((e) => e.status === 'Approved' && e.expenseDate.startsWith(currentMonth))
@@ -85,23 +109,127 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
         approvedExpensesPaisa: monthlyExpensesPaisa,
       });
 
-      // Pending Dues across active/non-discontinued treatments
+      const patientMap = new Map(patients.map((p) => [p.id, p]));
+
+      // Pending Dues across active/non-discontinued service enrollments + unpaid consultations
       let pendingDuesPaisa = 0;
-      for (const trt of treatments) {
-        if (trt.status === 'Discontinued') continue;
-        const trtPaid = verifiedPayments
-          .filter((p) => p.treatmentId === trt.id)
-          .reduce((acc, p) => acc + p.amountPaisa, 0);
-        const trtRefunds = refunds
-          .filter((r) => r.treatmentId === trt.id && r.verificationStatus === 'Verified')
-          .reduce((acc, r) => acc + r.amountPaisa, 0);
-        const bal = calculateRemainingBalancePaisa({
-          netPackagePaisa: trt.netPackagePaisa,
-          verifiedPaymentsPaisa: trtPaid,
-          verifiedRefundsPaisa: trtRefunds,
-        });
-        if (bal > 0) pendingDuesPaisa += bal;
+      const overduePaymentDeadlines: Array<Record<string, unknown>> = [];
+
+      const enrollmentListForDues = serviceEnrollments.length > 0 ? serviceEnrollments : [];
+      if (enrollmentListForDues.length > 0) {
+        for (const se of enrollmentListForDues) {
+          if (se.status === 'Discontinued') continue;
+          const sePaid = verifiedPayments
+            .filter(
+              (p) =>
+                p.serviceEnrollmentId === se.id ||
+                (se.legacyTreatmentId && p.treatmentId === se.legacyTreatmentId),
+            )
+            .reduce((acc, p) => acc + p.amountPaisa, 0);
+          const seRefunds = refunds
+            .filter(
+              (r) =>
+                r.verificationStatus === 'Verified' &&
+                (r.serviceEnrollmentId === se.id ||
+                  (se.legacyTreatmentId && r.treatmentId === se.legacyTreatmentId)),
+            )
+            .reduce((acc, r) => acc + r.amountPaisa, 0);
+          const bal = calculateRemainingBalancePaisa({
+            netPackagePaisa: se.netPackagePaisa,
+            verifiedPaymentsPaisa: sePaid,
+            verifiedRefundsPaisa: seRefunds,
+          });
+          if (bal > 0) pendingDuesPaisa += bal;
+
+          const dl = evaluatePaymentDeadline({
+            netPackagePaisa: se.netPackagePaisa,
+            verifiedPaymentsPaisa: sePaid,
+            verifiedRefundsPaisa: seRefunds,
+            startDate: se.startDate,
+            paymentDeadlineDate: se.paymentDeadlineDate,
+            originalPaymentDeadlineDate: se.originalPaymentDeadlineDate,
+            asOfDate: today,
+            deadlineDays: settings.paymentDeadlineDays ?? 45,
+          });
+          if (dl.isOverdue) {
+            overduePaymentDeadlines.push({
+              enrollmentId: se.id,
+              enrollmentCode: se.enrollmentCode,
+              serviceType: se.serviceType,
+              patientId: se.patientId,
+              patientName: patientMap.get(se.patientId)?.fullName ?? 'Unknown',
+              patientCode: patientMap.get(se.patientId)?.patientCode ?? '',
+              deadlineDate: dl.deadlineDate,
+              daysOverdue: Math.abs(dl.daysRemaining),
+              remainingBalancePaisa: dl.remainingBalancePaisa,
+            });
+          }
+        }
+      } else {
+        for (const trt of treatments) {
+          if (trt.status === 'Discontinued') continue;
+          const trtPaid = verifiedPayments
+            .filter((p) => p.treatmentId === trt.id)
+            .reduce((acc, p) => acc + p.amountPaisa, 0);
+          const trtRefunds = refunds
+            .filter((r) => r.treatmentId === trt.id && r.verificationStatus === 'Verified')
+            .reduce((acc, r) => acc + r.amountPaisa, 0);
+          const bal = calculateRemainingBalancePaisa({
+            netPackagePaisa: trt.netPackagePaisa,
+            verifiedPaymentsPaisa: trtPaid,
+            verifiedRefundsPaisa: trtRefunds,
+          });
+          if (bal > 0) pendingDuesPaisa += bal;
+        }
       }
+
+      for (const apt of appointments) {
+        if (
+          apt.appointmentType === 'Doctor Consultation' &&
+          apt.status !== 'Cancelled' &&
+          apt.status !== 'No Show' &&
+          (apt.consultationFeePaisa ?? 0) > 0
+        ) {
+          const aptPaid = verifiedPayments
+            .filter((p) => p.appointmentId === apt.id)
+            .reduce((acc, p) => acc + p.amountPaisa, 0);
+          const aptRefunds = refunds
+            .filter((r) => r.appointmentId === apt.id && r.verificationStatus === 'Verified')
+            .reduce((acc, r) => acc + r.amountPaisa, 0);
+          const bal = calculateRemainingBalancePaisa({
+            netPackagePaisa: apt.consultationFeePaisa ?? 0,
+            verifiedPaymentsPaisa: aptPaid,
+            verifiedRefundsPaisa: aptRefunds,
+          });
+          if (bal > 0) pendingDuesPaisa += bal;
+        }
+      }
+
+      const consultations = appointments.filter((a) => a.appointmentType === 'Doctor Consultation');
+      const freeConsultationsCount = consultations.filter(
+        (c) => c.feePolicyApplied === 'Free First Month' || c.feeWaived,
+      ).length;
+      const paidConsultationsCount = consultations.filter(
+        (c) => (c.consultationFeePaisa ?? 0) > 0 && c.status !== 'Cancelled' && c.status !== 'No Show',
+      ).length;
+      const consultationRevenuePaisa = verifiedPayments
+        .filter((p) => p.serviceType === 'CONSULTATION')
+        .reduce((acc, p) => acc + p.amountPaisa, 0);
+
+      const serviceEnrollmentsByType = {
+        EECP: serviceEnrollments.filter((se) => se.serviceType === 'EECP' && se.status !== 'Discontinued').length,
+        DETOX: serviceEnrollments.filter((se) => se.serviceType === 'DETOX' && se.status !== 'Discontinued').length,
+        DIET_CARD: serviceEnrollments.filter((se) => se.serviceType === 'DIET_CARD' && se.status !== 'Discontinued').length,
+      };
+
+      const dietCardsDueReview = dietCards
+        .filter((dc) => dc.status === 'Active' && dc.reviewDate && dc.reviewDate <= today)
+        .slice(0, 6)
+        .map((dc) => ({
+          ...dc,
+          patientName: patientMap.get(dc.patientId)?.fullName ?? 'Unknown',
+          patientCode: patientMap.get(dc.patientId)?.patientCode ?? '',
+        }));
 
       const seminarRegistrationsCount = registrations.length;
       const convertedLeadsCount = registrations.filter(
@@ -122,7 +250,6 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
         .sort((a, b) => (a.followUpDate ?? '').localeCompare(b.followUpDate ?? ''))
         .slice(0, 6);
 
-      const patientMap = new Map(patients.map((p) => [p.id, p]));
       const overdueInstallments = installments
         .filter((i) => i.status === 'Overdue' || (i.status === 'Pending' && i.dueDate < today))
         .map((i) => ({
@@ -132,7 +259,7 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
         }))
         .slice(0, 6);
 
-      // Build revenue vs expense chart over the last 30 days grouped by 5-day buckets or dates with activity
+      // Build revenue vs expense chart over the last 15 days
       const dateBuckets = new Map<string, { date: string; collectionsBdt: number; expensesBdt: number }>();
       for (let d = -14; d <= 0; d++) {
         const dt = getDhakaTodayIso(d);
@@ -154,7 +281,7 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
         { stage: '1–10 Sessions', count: treatments.filter((t) => t.completedSessionsCount >= 1 && t.completedSessionsCount <= 10).length },
         { stage: '11–20 Sessions', count: treatments.filter((t) => t.completedSessionsCount >= 11 && t.completedSessionsCount <= 20).length },
         { stage: '21–34 Sessions', count: treatments.filter((t) => t.completedSessionsCount >= 21 && t.completedSessionsCount <= 34).length },
-        { stage: '35/35 Completed', count: treatments.filter((t) => t.completedSessionsCount === 35).length },
+        { stage: 'Completed', count: treatments.filter((t) => t.status === 'Completed' || t.completedSessionsCount >= t.totalSessionsTarget).length },
       ];
 
       // Seminar lead pipeline breakdown
@@ -188,6 +315,7 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
           treatmentCompleted: treatmentCompletedCount,
           todaysAppointments: todaysAppointmentsList.length,
           todaysEecpSessions: todaysSessions.length,
+          todaysDetoxSessions: todaysDetoxSessions.length,
           todaysVerifiedCollectionsPaisa,
           monthlyVerifiedCollectionsPaisa,
           monthlyPackageSalesPaisa,
@@ -197,6 +325,12 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
           seminarRegistrations: seminarRegistrationsCount,
           convertedLeads: convertedLeadsCount,
           seminarConversionRate,
+          serviceEnrollmentsByType,
+          activeDetoxCount: serviceEnrollments.filter((se) => se.serviceType === 'DETOX' && se.status === 'Active').length,
+          activeDietCardsCount: dietCards.filter((dc) => dc.status === 'Active').length,
+          consultationRevenuePaisa,
+          freeConsultationsCount,
+          paidConsultationsCount,
         },
         widgets: {
           todaysSchedule: todaysAppointmentsList,
@@ -206,6 +340,8 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
           followUpReminders,
           pendingVerificationPayments: pendingVerificationPayments.slice(0, 6),
           overdueInstallments,
+          overduePaymentDeadlines: overduePaymentDeadlines.slice(0, 8),
+          dietCardsDueReview,
           recentPayments: payments.slice(0, 6),
           recentExpenses: expenses.slice(0, 5),
           machines,

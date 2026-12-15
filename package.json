@@ -30,6 +30,7 @@
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "react-hook-form": "^7.93.0",
+    "react-is": "^19.3.1",
     "react-router-dom": "^7.18.7",
     "recharts": "^3.11.3",
     "vite": "^8.3.0",

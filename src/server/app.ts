@@ -13,6 +13,12 @@ import usersRoutes from './routes/users.ts';
 import auditRoutes from './routes/audit.ts';
 import reportsRoutes from './routes/reports.ts';
 import settingsRoutes from './routes/settings.ts';
+import doctorsRoutes from './routes/doctors.ts';
+import cabinsRoutes from './routes/cabins.ts';
+import expenseCategoriesRoutes from './routes/expenseCategories.ts';
+import serviceEnrollmentsRoutes from './routes/serviceEnrollments.ts';
+import detoxRoutes from './routes/detox.ts';
+import dietCardsRoutes from './routes/dietCards.ts';
 import { getRepository } from './store/index.ts';
 
 export function createApiApp(options?: { disableRateLimit?: boolean }) {
@@ -54,6 +60,12 @@ export function createApiApp(options?: { disableRateLimit?: boolean }) {
   app.use('/api/seminars', seminarsRoutes);
   app.use('/api/patients', patientsRoutes);
   app.use('/api/eecp', eecpRoutes);
+  app.use('/api/detox', detoxRoutes);
+  app.use('/api/diet-cards', dietCardsRoutes);
+  app.use('/api/service-enrollments', serviceEnrollmentsRoutes);
+  app.use('/api/doctors', doctorsRoutes);
+  app.use('/api/cabins', cabinsRoutes);
+  app.use('/api/expense-categories', expenseCategoriesRoutes);
   app.use('/api/appointments', appointmentsRoutes);
   app.use('/api/payments', paymentsRoutes);
   app.use('/api/providers', providersRoutes);

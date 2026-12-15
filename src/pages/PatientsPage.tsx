@@ -2,13 +2,23 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Archive, Eye, Plus, Search, X } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import { getServiceBadgeClasses, SERVICE_TYPE_LABELS } from '../lib/clinicUi.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { getDhakaDateIso } from '../shared/date.ts';
 import { formatBdt } from '../shared/money.ts';
-import type { EecpTreatment, Patient, PatientStatus, StaffProfile } from '../shared/types.ts';
+import type {
+  Doctor,
+  EecpTreatment,
+  Patient,
+  PatientStatus,
+  ServiceType,
+  StaffProfile,
+} from '../shared/types.ts';
 
 interface EnrichedPatient extends Patient {
   activeTreatment: EecpTreatment | null;
+  activeServices?: ServiceType[];
+  serviceEnrollmentsCount?: number;
   verifiedPaidPaisa: number;
   remainingBalancePaisa: number;
 }
@@ -16,6 +26,7 @@ interface EnrichedPatient extends Patient {
 interface PatientsPayload {
   patients: EnrichedPatient[];
   doctors: StaffProfile[];
+  doctorsCatalog?: Doctor[];
 }
 
 const PATIENT_STATUSES: PatientStatus[] = [
@@ -127,6 +138,11 @@ export function PatientsPage() {
     }
   };
 
+  const doctorOptions =
+    (data?.doctorsCatalog ?? []).filter((d) => d.status === 'Active').length > 0
+      ? (data?.doctorsCatalog ?? []).filter((d) => d.status === 'Active').map((d) => ({ id: d.id, name: d.name }))
+      : (data?.doctors ?? []).map((d) => ({ id: d.id, name: d.name }));
+
   return (
     <div className="space-y-5">
       {error && (
@@ -181,7 +197,7 @@ export function PatientsPage() {
           </button>
         </form>
 
-        {can('patients.manage') && (
+        {can('patients.create') && (
           <button
             type="button"
             onClick={() => { setModalError(''); setShowRegisterModal(true); }}
@@ -208,7 +224,7 @@ export function PatientsPage() {
                   <th className="py-2.5 px-3 font-semibold">Patient Name &amp; Contact</th>
                   <th className="py-2.5 px-3 font-semibold">Area / Thana</th>
                   <th className="py-2.5 px-3 font-semibold">Assigned Doctor</th>
-                  <th className="py-2.5 px-3 font-semibold">EECP Progress</th>
+                  <th className="py-2.5 px-3 font-semibold">Active Services &amp; EECP</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Verified Paid</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Remaining Due</th>
                   <th className="py-2.5 px-3 font-semibold">Status</th>
@@ -236,10 +252,24 @@ export function PatientsPage() {
                     <td className="py-2.5 px-3 text-slate-700">
                       {p.assignedDoctorName ?? 'Unassigned'}
                     </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums">
-                      {p.activeTreatment
-                        ? `${p.activeTreatment.completedSessionsCount}/35 (${p.activeTreatment.status})`
-                        : 'No Package'}
+                    <td className="py-2.5 px-3">
+                      <div className="flex flex-wrap gap-1 mb-0.5">
+                        {(p.activeServices ?? []).map((svc) => (
+                          <span
+                            key={svc}
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${getServiceBadgeClasses(svc)}`}
+                          >
+                            {SERVICE_TYPE_LABELS[svc]}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        {p.activeTreatment
+                          ? `EECP ${p.activeTreatment.completedSessionsCount}/${p.activeTreatment.totalSessionsTarget ?? 36}`
+                          : (p.activeServices?.length ?? 0) === 0
+                            ? 'No Active Service'
+                            : ''}
+                      </div>
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
                       {formatBdt(p.verifiedPaidPaisa)}
@@ -420,7 +450,7 @@ export function PatientsPage() {
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="">Select Doctor</option>
-                    {(data?.doctors ?? []).map((d) => (
+                    {doctorOptions.map((d) => (
                       <option key={d.id} value={d.id}>
                         {d.name}
                       </option>

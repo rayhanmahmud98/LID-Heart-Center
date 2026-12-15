@@ -1,4 +1,6 @@
-export type UserRole =
+export type CanonicalUserRole = 'SUPER_ADMIN' | 'ADMIN' | 'MANAGER' | 'EMPLOYEE';
+
+export type LegacyUserRole =
   | 'MAIN_ADMIN'
   | 'SYSTEM_ADMIN'
   | 'CLINIC_MANAGER'
@@ -6,6 +8,18 @@ export type UserRole =
   | 'ACCOUNTANT'
   | 'DOCTOR'
   | 'EECP_OPERATOR';
+
+export type UserRole = CanonicalUserRole;
+
+export type ServiceType = 'EECP' | 'DETOX' | 'DIET_CARD';
+export type AppointmentServiceType = ServiceType | 'CONSULTATION';
+export type AppointmentFeePolicy = 'Free First Month' | 'Renewal Fee' | 'Not Applicable';
+
+export type CabinType = 'EECP' | 'Consultation' | 'Detox' | 'General';
+export type CabinStatus = 'Available' | 'Occupied' | 'Maintenance' | 'Inactive';
+export type DoctorStatus = 'Active' | 'Inactive';
+export type ExpenseCategoryStatus = 'Active' | 'Inactive';
+export type DietAdherenceStatus = 'Followed' | 'Partial' | 'Missed';
 
 export type AccountStatus = 'Active' | 'Inactive' | 'Suspended';
 export type EmploymentStatus = 'Active' | 'On Leave' | 'Resigned' | 'Terminated';
@@ -15,34 +29,88 @@ export type PermissionKey =
   | 'seminars.view'
   | 'seminars.manage'
   | 'leads.convert'
+  | 'users.view'
+  | 'users.create'
+  | 'users.edit'
+  | 'users.deactivate'
+  | 'users.permissions.manage'
   | 'patients.view'
-  | 'patients.manage'
+  | 'patients.create'
+  | 'patients.edit'
   | 'patients.archive'
   | 'eecp.view'
-  | 'eecp.manage'
-  | 'eecp.complete_session'
+  | 'eecp.create'
+  | 'eecp.record_session'
   | 'eecp.correct_session'
-  | 'appointments.view'
-  | 'appointments.manage'
+  | 'eecp.manage_machines'
+  | 'detox.view'
+  | 'detox.create'
+  | 'detox.edit'
+  | 'detox.record_session'
+  | 'detox.correct_session'
+  | 'diet.view'
+  | 'diet.create'
+  | 'diet.edit_plan'
+  | 'diet.record_daily_log'
+  | 'diet.review'
+  | 'diet.print'
+  | 'doctors.view'
+  | 'doctors.manage'
+  | 'doctors.fees.manage'
+  | 'cabins.view'
+  | 'cabins.manage'
+  | 'expenses.view'
+  | 'expenses.create'
+  | 'expenses.edit'
+  | 'expenses.approve'
+  | 'expenses.categories.manage'
   | 'payments.view'
   | 'payments.create'
   | 'payments.verify'
   | 'payments.refund'
   | 'providers.view'
   | 'providers.manage'
-  | 'expenses.view'
-  | 'expenses.create'
-  | 'expenses.approve'
+  | 'appointments.view'
+  | 'appointments.create'
+  | 'appointments.edit'
+  | 'appointments.cancel'
   | 'staff.view'
   | 'staff.manage'
   | 'staff.view_salary'
-  | 'users.manage'
-  | 'admin.manage_system_admins'
-  | 'audit.view'
   | 'reports.view'
+  | 'reports.export'
   | 'settings.manage'
   | 'backup.manage'
+  | 'audit.view'
   | 'demo.reset';
+
+export interface PermissionGroup {
+  id: string;
+  label: string;
+  permissions: Array<{
+    key: PermissionKey;
+    label: string;
+    superAdminOnly?: boolean;
+  }>;
+}
+
+export interface ConsultationEntitlementResult {
+  anchorDate: string | null;
+  freeWindowEndDate: string | null;
+  feePolicyApplied: AppointmentFeePolicy;
+  consultationFeePaisa: number;
+  isFreeFirstMonth: boolean;
+}
+
+export interface PaymentDeadlineStatus {
+  deadlineDate: string;
+  originalDeadlineDate: string;
+  asOfDate: string;
+  daysRemaining: number;
+  remainingBalancePaisa: number;
+  isOverdue: boolean;
+  isExtended: boolean;
+}
 
 export type SeminarStatus = 'Upcoming' | 'Ongoing' | 'Completed' | 'Cancelled';
 export type AttendanceStatus = 'Registered' | 'Attended' | 'Absent';
@@ -75,7 +143,7 @@ export type SessionStatus =
   | 'Cancelled'
   | 'Missed';
 
-export type MachineStatus = 'Available' | 'In Use' | 'Maintenance';
+export type MachineStatus = 'Available' | 'In Use' | 'Maintenance' | 'Inactive';
 
 export type AppointmentStatus =
   | 'Scheduled'
@@ -118,6 +186,7 @@ export interface UserRecord {
   email: string;
   phone: string;
   role: UserRole;
+  legacyRole?: string | null;
   permissions: PermissionKey[];
   isMainAdmin: boolean;
   status: AccountStatus;
@@ -141,13 +210,62 @@ export interface StaffProfile {
   createdAt: string;
 }
 
+export interface Cabin {
+  id: string;
+  cabinNumber: string;
+  cabinName: string;
+  cabinType: CabinType;
+  status: CabinStatus;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Doctor {
+  id: string;
+  doctorCode: string;
+  staffProfileId: string | null;
+  legacyStaffId: string | null;
+  name: string;
+  phone: string;
+  specialization: string;
+  qualification?: string;
+  bmdcNumber?: string;
+  workingDays?: string;
+  workingHours?: string;
+  consultationFeePaisa: number;
+  renewalFeePaisa: number;
+  availability: string;
+  defaultCabinId: string | null;
+  status: DoctorStatus;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExpenseCategoryRecord {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  isSystem: boolean;
+  status: ExpenseCategoryStatus;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface EecpMachine {
   id: string;
   code: string;
   name: string;
   room: string;
+  cabinId?: string | null;
+  model?: string;
+  serialNumber?: string;
   status: MachineStatus;
   notes: string;
+  updatedAt?: string;
 }
 
 export interface Seminar {
@@ -213,7 +331,9 @@ export interface Patient {
   registrationSource: string;
   referralSource: string;
   assignedDoctorId: string | null;
+  assignedDoctorRecordId?: string | null;
   assignedDoctorName: string | null;
+  firstConsultationDate?: string | null;
   medicalHistory: string;
   existingConditions: string;
   currentMedications: string;
@@ -221,6 +341,34 @@ export interface Patient {
   clinicalNotes: string;
   status: PatientStatus;
   sourceLeadId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ServiceEnrollment {
+  id: string;
+  enrollmentCode: string;
+  patientId: string;
+  serviceType: ServiceType;
+  legacyTreatmentId: string | null;
+  assignedDoctorId: string | null;
+  legacyDoctorStaffId: string | null;
+  packageFeePaisa: number;
+  discountPaisa: number;
+  netPackagePaisa: number;
+  startDate: string;
+  expectedCompletionDate: string;
+  paymentDeadlineDate: string;
+  originalPaymentDeadlineDate: string;
+  paymentDeadlineExtendedAt: string | null;
+  paymentDeadlineExtensionReason: string;
+  paymentDeadlineExtendedBy: string | null;
+  targetSessions: number | null;
+  completedSessionsCount: number;
+  protocolVersion: 1 | 2;
+  status: TreatmentStatus;
+  notes: string;
+  completedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -235,10 +383,15 @@ export interface EecpTreatment {
   startDate: string;
   expectedCompletionDate: string;
   assignedDoctorId: string | null;
+  doctorId?: string | null;
   assignedDoctorName: string | null;
+  protocolVersion?: 1 | 2;
+  paymentDeadlineDate?: string;
+  originalPaymentDeadlineDate?: string;
+  serviceEnrollmentId?: string | null;
   status: TreatmentStatus;
   completedSessionsCount: number;
-  totalSessionsTarget: 35;
+  totalSessionsTarget: 35 | 36;
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -255,6 +408,8 @@ export interface EecpSession {
   endTime: string;
   machineId: string;
   machineName: string;
+  protocolVersion?: 1 | 2;
+  expectedDurationMinutes?: number | null;
   preBp: string;
   postBp: string;
   prePulse: number | null;
@@ -263,10 +418,73 @@ export interface EecpSession {
   operatorId: string | null;
   operatorName: string | null;
   doctorId: string | null;
+  doctorRecordId?: string | null;
   doctorName: string | null;
   notes: string;
   status: SessionStatus;
   appointmentId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DetoxSession {
+  id: string;
+  sessionCode: string;
+  enrollmentId: string;
+  patientId: string;
+  sessionNumber: number;
+  sessionDate: string;
+  startTime: string;
+  endTime: string;
+  cabinId: string | null;
+  cabinNumber?: string | null;
+  doctorId: string | null;
+  doctorName?: string | null;
+  staffId: string | null;
+  staffName?: string | null;
+  detoxRegimen: string;
+  vitalsNotes: string;
+  notes: string;
+  status: SessionStatus;
+  appointmentId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DietCard {
+  id: string;
+  cardCode: string;
+  enrollmentId: string;
+  patientId: string;
+  assignedDoctorId: string | null;
+  assignedDoctorName?: string | null;
+  title: string;
+  startDate: string;
+  reviewDate: string | null;
+  endDate: string | null;
+  mealPlan: Record<string, unknown>;
+  dietaryRestrictions: string;
+  clinicalGoals: string;
+  status: TreatmentStatus;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DietDailyLog {
+  id: string;
+  dietCardId: string;
+  enrollmentId: string;
+  patientId: string;
+  logDate: string;
+  adherenceStatus: DietAdherenceStatus;
+  mealsSummary: Record<string, unknown>;
+  weightKgTenths: number | null;
+  bpReading: string;
+  symptomsNotes: string;
+  notes: string;
+  recordedById: string | null;
+  recordedByName: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -278,17 +496,32 @@ export interface Appointment {
   patientName: string;
   patientCode: string;
   treatmentId: string | null;
+  serviceEnrollmentId?: string | null;
   machineId: string;
   machineName: string;
+  cabinId?: string | null;
+  cabinNumber?: string | null;
   staffId: string | null;
   staffName: string | null;
   doctorId: string | null;
+  doctorRecordId?: string | null;
   doctorName: string | null;
   appointmentDate: string;
   startTime: string;
   endTime: string;
   durationMinutes: number;
-  appointmentType: 'EECP Session' | 'Doctor Consultation' | 'Follow-up';
+  appointmentType:
+    | 'EECP Session'
+    | 'Detox Session'
+    | 'Doctor Consultation'
+    | 'Diet Card Follow-up'
+    | 'Follow-up';
+  serviceType?: AppointmentServiceType | null;
+  sessionNumber?: number | null;
+  feePolicyApplied?: AppointmentFeePolicy | null;
+  consultationFeePaisa?: number;
+  feeWaived?: boolean;
+  feeWaiverReason?: string;
   status: AppointmentStatus;
   notes: string;
   createdAt: string;
@@ -342,6 +575,9 @@ export interface Payment {
   patientCode: string;
   patientName: string;
   treatmentId: string;
+  serviceEnrollmentId?: string | null;
+  serviceType?: AppointmentServiceType;
+  appointmentId?: string | null;
   paymentDatetime: string;
   amountPaisa: number;
   paymentMethod: PaymentMethod;
@@ -366,10 +602,12 @@ export interface Payment {
 export interface InstallmentPlan {
   id: string;
   treatmentId: string;
+  serviceEnrollmentId?: string | null;
   patientId: string;
   installmentNumber: number;
   dueDate: string;
   amountPaisa: number;
+  isLegacy?: boolean;
   status: InstallmentStatus;
   notes: string;
 }
@@ -381,6 +619,9 @@ export interface Refund {
   patientCode: string;
   patientName: string;
   treatmentId: string;
+  serviceEnrollmentId?: string | null;
+  serviceType?: AppointmentServiceType;
+  appointmentId?: string | null;
   paymentId: string | null;
   refundDate: string;
   amountPaisa: number;
@@ -400,7 +641,8 @@ export interface Expense {
   expenseCode: string;
   voucherNumber: string;
   expenseDate: string;
-  category: ExpenseCategory;
+  category: string;
+  categoryId?: string | null;
   description: string;
   amountPaisa: number;
   paymentMethod: PaymentMethod;
@@ -450,7 +692,14 @@ export interface ClinicSettings {
   patientIdPrefix: string;
   receiptPrefix: string;
   defaultPackageFeePaisa: number;
-  maxSessionsPerPackage: 35;
+  maxSessionsPerPackage: 35 | 36;
+  defaultSessionDurations?: {
+    session1: number;
+    session2: number;
+    session3Plus: number;
+  };
+  paymentDeadlineDays?: number;
+  freeConsultationDays?: number;
   sessionTimeoutMinutes: number;
   enforceDuplicateTrxIdCheck: boolean;
   requireFollowUpReminderAlerts: boolean;

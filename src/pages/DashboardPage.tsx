@@ -13,6 +13,8 @@ import {
   Activity,
   AlertTriangle,
   Calendar,
+  CalendarClock,
+  ClipboardCheck,
   Clock,
   CreditCard,
   RefreshCw,
@@ -20,9 +22,12 @@ import {
   Users,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import { SERVICE_TYPE_LABELS, getServiceBadgeClasses } from '../lib/clinicUi.ts';
 import { formatBdt } from '../shared/money.ts';
 import type {
   Appointment,
+  AppointmentServiceType,
+  DietCard,
   EecpMachine,
   Expense,
   InstallmentPlan,
@@ -30,6 +35,18 @@ import type {
   Payment,
   SeminarRegistration,
 } from '../shared/types.ts';
+
+interface OverdueDeadlineItem {
+  enrollmentId: string;
+  enrollmentCode: string;
+  serviceType: AppointmentServiceType;
+  patientId: string;
+  patientName: string;
+  patientCode: string;
+  deadlineDate: string;
+  daysOverdue: number;
+  remainingBalancePaisa: number;
+}
 
 interface DashboardPayload {
   today: string;
@@ -39,6 +56,7 @@ interface DashboardPayload {
     treatmentCompleted: number;
     todaysAppointments: number;
     todaysEecpSessions: number;
+    todaysDetoxSessions?: number;
     todaysVerifiedCollectionsPaisa: number;
     monthlyVerifiedCollectionsPaisa: number;
     monthlyPackageSalesPaisa: number;
@@ -48,6 +66,16 @@ interface DashboardPayload {
     seminarRegistrations: number;
     convertedLeads: number;
     seminarConversionRate: number;
+    serviceEnrollmentsByType?: {
+      EECP: number;
+      DETOX: number;
+      DIET_CARD: number;
+    };
+    activeDetoxCount?: number;
+    activeDietCardsCount?: number;
+    consultationRevenuePaisa?: number;
+    freeConsultationsCount?: number;
+    paidConsultationsCount?: number;
   };
   widgets: {
     todaysSchedule: Appointment[];
@@ -57,6 +85,8 @@ interface DashboardPayload {
     followUpReminders: SeminarRegistration[];
     pendingVerificationPayments: Payment[];
     overdueInstallments: Array<InstallmentPlan & { patientName: string; patientCode: string }>;
+    overduePaymentDeadlines?: OverdueDeadlineItem[];
+    dietCardsDueReview?: Array<DietCard & { patientName: string; patientCode: string }>;
     recentPayments: Payment[];
     recentExpenses: Expense[];
     machines: EecpMachine[];
@@ -119,13 +149,19 @@ export function DashboardPage() {
   }
 
   const { kpis, widgets, charts } = data;
+  const overdueDeadlines = widgets.overduePaymentDeadlines ?? [];
+  const dietCardsDueReview = widgets.dietCardsDueReview ?? [];
 
   const kpiCards = [
     { label: 'Total Patients', value: String(kpis.totalPatients), sub: `${kpis.activePatients} Active` },
     { label: 'Active Patients', value: String(kpis.activePatients), sub: 'Ongoing Care' },
-    { label: 'Treatment Completed', value: String(kpis.treatmentCompleted), sub: '35/35 Sessions' },
+    { label: 'Treatment Completed', value: String(kpis.treatmentCompleted), sub: 'Full Protocol Completed' },
     { label: "Today's Appointments", value: String(kpis.todaysAppointments), sub: data.today },
-    { label: "Today's EECP Sessions", value: String(kpis.todaysEecpSessions), sub: 'Clinic Suites' },
+    {
+      label: "Today's Clinical Sessions",
+      value: `${kpis.todaysEecpSessions} / ${kpis.todaysDetoxSessions ?? 0}`,
+      sub: 'EECP / Detox Today',
+    },
     {
       label: "Today's Verified Collections",
       value: formatBdt(kpis.todaysVerifiedCollectionsPaisa),
@@ -144,11 +180,15 @@ export function DashboardPage() {
       sub: 'Cash-Basis Result',
       highlight: true,
     },
-    { label: 'Seminar Registrations', value: String(kpis.seminarRegistrations), sub: `${kpis.convertedLeads} Converted` },
     {
-      label: 'Seminar Lead Conversion',
-      value: `${kpis.seminarConversionRate}%`,
-      sub: `${kpis.convertedLeads} of ${kpis.seminarRegistrations} Leads`,
+      label: 'Active Multi-Service',
+      value: `${kpis.serviceEnrollmentsByType?.EECP ?? 0} · ${kpis.activeDetoxCount ?? 0} · ${kpis.activeDietCardsCount ?? 0}`,
+      sub: 'EECP · Detox · Diet Cards',
+    },
+    {
+      label: 'Consultations (Free / Paid)',
+      value: `${kpis.freeConsultationsCount ?? 0} / ${kpis.paidConsultationsCount ?? 0}`,
+      sub: `Collected ${formatBdt(kpis.consultationRevenuePaisa ?? 0)}`,
     },
   ];
 
@@ -172,7 +212,10 @@ export function DashboardPage() {
       </div>
 
       {/* 12 Operational KPIs */}
-      <section aria-label="Key Performance Indicators" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3.5">
+      <section
+        aria-label="Key Performance Indicators"
+        className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3.5"
+      >
         {kpiCards.map((card) => (
           <div
             key={card.label}
@@ -224,7 +267,7 @@ export function DashboardPage() {
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5">
           <h2 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2 mb-1">
             <Activity className="w-4 h-4 text-[#DC2626]" aria-hidden="true" />
-            <span>EECP 35-Session Package Progress</span>
+            <span>EECP Treatment Package Progress</span>
           </h2>
           <p className="text-xs text-slate-500 mb-4">Distribution across active and completed packages</p>
           <div className="h-64 w-full">
@@ -247,7 +290,10 @@ export function DashboardPage() {
           <h2 className="font-display text-sm font-bold text-slate-900 mb-1">
             Seminar Lead Conversion Funnel
           </h2>
-          <p className="text-xs text-slate-500 mb-4">Current distribution across all 6 CRM lead stages</p>
+          <p className="text-xs text-slate-500 mb-4">
+            Conversion rate {kpis.seminarConversionRate}% ({kpis.convertedLeads} of {kpis.seminarRegistrations}{' '}
+            leads)
+          </p>
           <div className="h-52 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={charts.leadPipeline}>
@@ -304,7 +350,8 @@ export function DashboardPage() {
                       {a.startTime}–{a.endTime} · {a.patientName}
                     </div>
                     <div className="text-slate-500 truncate">
-                      {a.machineName} · {a.appointmentType} · {a.staffName ?? a.doctorName ?? 'Unassigned'}
+                      {a.machineName || (a.cabinNumber ? `Cabin ${a.cabinNumber}` : 'Clinic Suite')} ·{' '}
+                      {a.appointmentType} · {a.doctorName ?? a.staffName ?? 'Unassigned'}
                     </div>
                   </div>
                   <span className="font-medium text-slate-700 shrink-0">{a.status}</span>
@@ -322,13 +369,15 @@ export function DashboardPage() {
                 <span className="truncate">
                   {a.appointmentDate} {a.startTime} · <strong className="text-slate-900">{a.patientName}</strong>
                 </span>
-                <span className="shrink-0">{a.machineName}</span>
+                <span className="shrink-0">
+                  {a.machineName || a.appointmentType}
+                </span>
               </div>
             ))}
           </div>
         </div>
 
-        {/* EECP Machine Availability + Pending Verification + Overdue Installments */}
+        {/* EECP Machine Availability + Pending Verification */}
         <div className="lg:col-span-6 space-y-5">
           <div className="bg-white border border-slate-200 rounded-xl p-5">
             <div className="flex items-center justify-between mb-3">
@@ -383,9 +432,7 @@ export function DashboardPage() {
                       <div className="font-semibold text-slate-900 truncate">
                         {p.patientName} · {p.paymentMethod}
                       </div>
-                      <div className="text-slate-500 font-mono truncate">
-                        TrxID: {p.externalTrxId}
-                      </div>
+                      <div className="text-slate-500 font-mono truncate">TrxID: {p.externalTrxId}</div>
                     </div>
                     <div className="font-mono font-semibold text-amber-700 tabular-nums shrink-0">
                       {formatBdt(p.amountPaisa)}
@@ -395,6 +442,89 @@ export function DashboardPage() {
               </div>
             )}
           </div>
+        </div>
+      </section>
+
+      {/* Multi-Service Follow-ups: 45-Day Overdue Deadlines & Diet Cards Due Review */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+              <CalendarClock className="w-4 h-4 text-[#DC2626]" aria-hidden="true" />
+              <span>Overdue 45-Day Payment Deadlines ({overdueDeadlines.length})</span>
+            </h2>
+            <Link to="/payments" className="text-xs font-semibold text-[#DC2626] hover:underline">
+              Ledger
+            </Link>
+          </div>
+          {overdueDeadlines.length === 0 ? (
+            <p className="text-xs text-slate-500">No service enrollments past their 45-day payment deadline.</p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {overdueDeadlines.map((od) => (
+                <div key={od.enrollmentId} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <Link
+                        to={`/patients/${od.patientId}`}
+                        className="font-semibold text-slate-900 hover:text-[#DC2626] truncate"
+                      >
+                        {od.patientName}
+                      </Link>
+                      <span
+                        className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${getServiceBadgeClasses(od.serviceType)}`}
+                      >
+                        {SERVICE_TYPE_LABELS[od.serviceType]}
+                      </span>
+                    </div>
+                    <div className="text-slate-500 truncate">
+                      {od.enrollmentCode} · Deadline {od.deadlineDate} ({od.daysOverdue}d overdue)
+                    </div>
+                  </div>
+                  <div className="font-mono font-bold text-[#DC2626] tabular-nums shrink-0">
+                    {formatBdt(od.remainingBalancePaisa)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+              <ClipboardCheck className="w-4 h-4 text-amber-600" aria-hidden="true" />
+              <span>Diet Cards Due Review ({dietCardsDueReview.length})</span>
+            </h2>
+            <Link to="/diet-cards" className="text-xs font-semibold text-[#DC2626] hover:underline">
+              Open Diet Cards
+            </Link>
+          </div>
+          {dietCardsDueReview.length === 0 ? (
+            <p className="text-xs text-slate-500">No active diet cards overdue for clinical review.</p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {dietCardsDueReview.map((dc) => (
+                <div key={dc.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <Link
+                      to={`/patients/${dc.patientId}`}
+                      className="font-semibold text-slate-900 hover:text-[#DC2626] truncate block"
+                    >
+                      {dc.patientName} ({dc.patientCode})
+                    </Link>
+                    <div className="text-slate-500 truncate">
+                      {dc.cardCode} · {dc.title}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-mono font-semibold text-amber-700">{dc.reviewDate}</div>
+                    <div className="text-[11px] text-slate-500">Review Due</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </section>
 
@@ -419,7 +549,9 @@ export function DashboardPage() {
                       {formatBdt(ins.amountPaisa)}
                     </span>
                   </div>
-                  <div className="text-slate-500">Due {ins.dueDate} · Inst #{ins.installmentNumber}</div>
+                  <div className="text-slate-500">
+                    Due {ins.dueDate} · Inst #{ins.installmentNumber}
+                  </div>
                 </div>
               ))}
             </div>
@@ -465,7 +597,10 @@ export function DashboardPage() {
           <div className="divide-y divide-slate-100">
             {widgets.recentPatients.map((p) => (
               <div key={p.id} className="py-2 text-xs">
-                <Link to={`/patients/${p.id}`} className="font-semibold text-slate-900 hover:text-[#DC2626] block truncate">
+                <Link
+                  to={`/patients/${p.id}`}
+                  className="font-semibold text-slate-900 hover:text-[#DC2626] block truncate"
+                >
                   {p.fullName}
                 </Link>
                 <div className="text-slate-500 truncate">

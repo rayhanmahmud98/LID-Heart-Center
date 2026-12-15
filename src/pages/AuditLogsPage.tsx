@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Download, Eye, FileText, Printer, X } from 'lucide-react';
 import { apiFetch, downloadCsv } from '../lib/api.ts';
+import { PrintClinicLetterhead } from '../components/ClinicLogo.tsx';
 import { getDhakaDateIso } from '../shared/date.ts';
 import type { AuditLog } from '../shared/types.ts';
 
@@ -193,6 +194,11 @@ export function AuditLogsPage() {
       </div>
 
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <PrintClinicLetterhead
+          className="hidden print-flex px-5 pt-5"
+          documentTitle="Audit Log Ledger"
+          subtitle={`${data?.logs.length ?? 0} entries`}
+        />
         <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
           <h2 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
             <FileText className="w-4 h-4 text-[#DC2626]" aria-hidden="true" />

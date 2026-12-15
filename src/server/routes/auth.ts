@@ -10,7 +10,7 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import { getRepository } from '../store/index.ts';
-import { ROLE_LABELS } from '../../shared/rbac.ts';
+import { isSuperAdmin, ROLE_LABELS, toCanonicalRole } from '../../shared/rbac.ts';
 import { loginSchema } from '../../shared/validation.ts';
 
 const router = Router();
@@ -40,13 +40,17 @@ router.get('/bootstrap-status', async (_req, res) => {
         settings.environmentMode === 'demo'
           ? users
               .filter((u) => u.status === 'Active')
-              .map((u) => ({
-                id: u.id,
-                name: u.name,
-                email: u.email,
-                role: u.role,
-                roleLabel: ROLE_LABELS[u.role],
-              }))
+              .map((u) => {
+                const canonical = toCanonicalRole(u.role);
+                return {
+                  id: u.id,
+                  name: u.name,
+                  email: u.email,
+                  role: canonical,
+                  legacyRole: u.legacyRole ?? null,
+                  roleLabel: ROLE_LABELS[canonical],
+                };
+              })
           : [];
       return {
         clinicName: settings.clinicName,
@@ -81,7 +85,7 @@ router.post('/claim-main-admin', async (req, res) => {
       }
       const settings = await tx.getSettings();
       const users = await tx.listUsers();
-      const mainAdmin = users.find((u) => u.isMainAdmin || u.role === 'MAIN_ADMIN');
+      const mainAdmin = users.find((u) => isSuperAdmin(u));
       if (!mainAdmin) {
         throw new Error('Main Admin account record not found.');
       }

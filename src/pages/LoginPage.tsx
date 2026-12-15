@@ -64,13 +64,13 @@ export function LoginPage() {
         {/* Left Info & Auth Card */}
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 sm:p-8 flex flex-col justify-between">
           <div>
-            <ClinicLogo />
+            <ClinicLogo variant="login" />
             <div className="mt-6">
               <h1 className="font-display text-2xl font-bold text-slate-900">
                 Clinic ERP &amp; EECP Management
               </h1>
               <p className="mt-1.5 text-sm text-slate-600">
-                Nawab Sirajuddaula Road, Chattogram, Bangladesh · Non-invasive 35-Session EECP Therapy Center
+                Nawab Sirajuddaula Road, Chattogram, Bangladesh · EECP Therapy, Detox Medicine &amp; Diet Card
               </p>
             </div>
 
@@ -89,7 +89,7 @@ export function LoginPage() {
                 <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
                   <div className="font-semibold text-slate-900 flex items-center gap-1.5">
                     <KeyRound className="w-4 h-4 text-[#DC2626]" />
-                    First-Run Main Admin Setup
+                    First-Run Super Admin Setup
                   </div>
                   <p className="mt-1">
                     Set the clinic owner password for <strong>owner@lidheartcenter.com</strong>. Once set, this setup screen locks automatically.
@@ -98,7 +98,7 @@ export function LoginPage() {
 
                 <div>
                   <label htmlFor="claim-pw" className="block text-xs font-medium text-slate-700 mb-1">
-                    Main Admin Password (min 8 chars)
+                    Super Admin Password (min 8 chars)
                   </label>
                   <input
                     id="claim-pw"
@@ -211,7 +211,11 @@ export function LoginPage() {
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-slate-900 truncate">{acc.name}</div>
                     <div className="text-xs text-slate-500 truncate">
-                      {acc.roleLabel} · {acc.email}
+                      {acc.roleLabel}
+                      {acc.role === 'EMPLOYEE' && acc.legacyRole
+                        ? ` (${acc.legacyRole.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())})`
+                        : ''}{' '}
+                      · {acc.email}
                     </div>
                   </div>
                   <span className="text-xs font-semibold text-[#DC2626] shrink-0">Enter</span>

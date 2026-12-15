@@ -12,7 +12,7 @@ import {
 import { getRepository } from '../store/index.ts';
 import { getDhakaYear, nextSequenceFromCodes } from '../../shared/date.ts';
 import { bdtToPaisa } from '../../shared/money.ts';
-import { hasPermission } from '../../shared/rbac.ts';
+import { hasPermission, isSuperAdmin } from '../../shared/rbac.ts';
 
 const router = Router();
 
@@ -27,6 +27,16 @@ const settingsUpdateSchema = z.object({
   patientIdPrefix: z.string().trim().min(2).max(15),
   receiptPrefix: z.string().trim().min(2).max(15),
   defaultPackageFeeBdt: z.coerce.number().min(0),
+  maxSessionsPerPackage: z.union([z.literal(35), z.literal(36)]).optional(),
+  defaultSessionDurations: z
+    .object({
+      session1: z.coerce.number().int().min(10).max(120),
+      session2: z.coerce.number().int().min(10).max(120),
+      session3Plus: z.coerce.number().int().min(10).max(120),
+    })
+    .optional(),
+  paymentDeadlineDays: z.coerce.number().int().min(1).max(365).optional(),
+  freeConsultationDays: z.coerce.number().int().min(1).max(365).optional(),
   sessionTimeoutMinutes: z.coerce.number().int().min(15).max(1440),
   enforceDuplicateTrxIdCheck: z.boolean(),
   requireFollowUpReminderAlerts: z.boolean(),
@@ -88,8 +98,25 @@ router.put('/', requireAuth, requirePermission('settings.manage', 'Settings'), a
   const actor = req.authUser!;
 
   try {
-    const updated = await repo.withTransaction(async (tx) => {
+    const result = await repo.withTransaction(async (tx) => {
       const current = await tx.getSettings();
+      const nextDefaultFeePaisa = bdtToPaisa(parsed.data.defaultPackageFeeBdt);
+      const nextMaxSessions = parsed.data.maxSessionsPerPackage ?? current.maxSessionsPerPackage;
+      const nextDurations = parsed.data.defaultSessionDurations ?? current.defaultSessionDurations;
+      const nextDeadlineDays = parsed.data.paymentDeadlineDays ?? current.paymentDeadlineDays;
+      const nextFreeConsultDays = parsed.data.freeConsultationDays ?? current.freeConsultationDays;
+
+      const pricingOrRulesChanged =
+        nextDefaultFeePaisa !== current.defaultPackageFeePaisa ||
+        nextMaxSessions !== current.maxSessionsPerPackage ||
+        nextDeadlineDays !== current.paymentDeadlineDays ||
+        nextFreeConsultDays !== current.freeConsultationDays ||
+        JSON.stringify(nextDurations) !== JSON.stringify(current.defaultSessionDurations);
+
+      if (pricingOrRulesChanged && !isSuperAdmin(actor)) {
+        return { forbidden: true as const };
+      }
+
       const next = {
         ...current,
         clinicName: parsed.data.clinicName,
@@ -101,7 +128,11 @@ router.put('/', requireAuth, requirePermission('settings.manage', 'Settings'), a
         appointmentDurationMinutes: parsed.data.appointmentDurationMinutes,
         patientIdPrefix: parsed.data.patientIdPrefix,
         receiptPrefix: parsed.data.receiptPrefix,
-        defaultPackageFeePaisa: bdtToPaisa(parsed.data.defaultPackageFeeBdt),
+        defaultPackageFeePaisa: nextDefaultFeePaisa,
+        maxSessionsPerPackage: nextMaxSessions,
+        defaultSessionDurations: nextDurations,
+        paymentDeadlineDays: nextDeadlineDays,
+        freeConsultationDays: nextFreeConsultDays,
         sessionTimeoutMinutes: parsed.data.sessionTimeoutMinutes,
         enforceDuplicateTrxIdCheck: parsed.data.enforceDuplicateTrxIdCheck,
         requireFollowUpReminderAlerts: parsed.data.requireFollowUpReminderAlerts,
@@ -130,9 +161,30 @@ router.put('/', requireAuth, requirePermission('settings.manage', 'Settings'), a
           ipAddress: getClientIp(req),
         }),
       );
-      return next;
+      return { forbidden: false as const, settings: next };
     });
-    res.json({ settings: updated });
+
+    if (result.forbidden) {
+      await repo.appendAuditLog(
+        buildAuditLog({
+          user: actor,
+          action: 'ACCESS_DENIED',
+          module: 'Settings',
+          recordType: 'ClinicSettings',
+          recordId: 'service_pricing_rules',
+          description: `Blocked non-Super Admin attempt by ${actor.name} (${actor.role}) to alter service pricing or protocol rules.`,
+          success: false,
+          reason: 'Super Admin required for pricing and service configuration changes.',
+          ipAddress: getClientIp(req),
+        }),
+      );
+      res.status(403).json({
+        error: 'Forbidden: Only Super Admin (Clinic Owner) may change service fees or protocol configurations.',
+      });
+      return;
+    }
+
+    res.json({ settings: result.settings });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update settings.' });
   }

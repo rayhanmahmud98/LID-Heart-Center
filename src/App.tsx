@@ -8,7 +8,12 @@ import { SeminarsPage } from './pages/SeminarsPage.tsx';
 import { PatientsPage } from './pages/PatientsPage.tsx';
 import { PatientProfilePage } from './pages/PatientProfilePage.tsx';
 import { EecpPage } from './pages/EecpPage.tsx';
+import { DetoxPage } from './pages/DetoxPage.tsx';
+import { DietCardPage } from './pages/DietCardPage.tsx';
 import { AppointmentsPage } from './pages/AppointmentsPage.tsx';
+import { DoctorsPage } from './pages/DoctorsPage.tsx';
+import { CabinsPage } from './pages/CabinsPage.tsx';
+import { ExpenseCategoriesPage } from './pages/ExpenseCategoriesPage.tsx';
 import { PaymentsPage } from './pages/PaymentsPage.tsx';
 import { ProvidersPage } from './pages/ProvidersPage.tsx';
 import { ExpensesPage } from './pages/ExpensesPage.tsx';
@@ -21,17 +26,38 @@ import type { PermissionKey } from './shared/types.ts';
 
 function RequirePermission({
   permission,
+  anyPermissions,
   children,
 }: {
   permission?: PermissionKey;
+  anyPermissions?: readonly PermissionKey[];
   children: ReactNode;
 }) {
-  const { can } = useAuth();
+  const { can, canAny } = useAuth();
   if (permission && !can(permission)) {
     return (
       <div className="bg-white border border-red-200 rounded-xl p-6 text-sm text-red-800">
         Access Restricted: Your current role does not hold permission{' '}
         <code className="font-mono bg-red-50 px-1.5 py-0.5 rounded">{permission}</code>.
+      </div>
+    );
+  }
+  if (anyPermissions && !canAny(anyPermissions)) {
+    return (
+      <div className="bg-white border border-red-200 rounded-xl p-6 text-sm text-red-800">
+        Access Restricted: Your current role does not hold the required permissions for this module.
+      </div>
+    );
+  }
+  return <>{children}</>;
+}
+
+function RequireSuperAdmin({ children }: { children: ReactNode }) {
+  const { isSuperAdmin } = useAuth();
+  if (!isSuperAdmin) {
+    return (
+      <div className="bg-white border border-red-200 rounded-xl p-6 text-sm text-red-800">
+        Access Restricted: This master catalog module is reserved exclusively for Super Admin (Clinic Owner).
       </div>
     );
   }
@@ -97,11 +123,73 @@ function AuthenticatedRoutes() {
           }
         />
         <Route
+          path="/eecp/machines"
+          element={
+            <RequireSuperAdmin>
+              <RequirePermission permission="eecp.manage_machines">
+                <EecpPage machinesFocus />
+              </RequirePermission>
+            </RequireSuperAdmin>
+          }
+        />
+        <Route
+          path="/detox"
+          element={
+            <RequirePermission permission="detox.view">
+              <DetoxPage />
+            </RequirePermission>
+          }
+        />
+        <Route
+          path="/diet-cards"
+          element={
+            <RequirePermission permission="diet.view">
+              <DietCardPage />
+            </RequirePermission>
+          }
+        />
+        <Route
           path="/appointments"
           element={
             <RequirePermission permission="appointments.view">
               <AppointmentsPage />
             </RequirePermission>
+          }
+        />
+        <Route
+          path="/doctors"
+          element={
+            <RequirePermission permission="doctors.view">
+              <DoctorsPage defaultTab="directory" />
+            </RequirePermission>
+          }
+        />
+        <Route
+          path="/doctors/fees"
+          element={
+            <RequireSuperAdmin>
+              <RequirePermission permission="doctors.fees.manage">
+                <DoctorsPage defaultTab="fees" />
+              </RequirePermission>
+            </RequireSuperAdmin>
+          }
+        />
+        <Route
+          path="/cabins"
+          element={
+            <RequirePermission permission="cabins.view">
+              <CabinsPage />
+            </RequirePermission>
+          }
+        />
+        <Route
+          path="/expense-categories"
+          element={
+            <RequireSuperAdmin>
+              <RequirePermission permission="expenses.categories.manage">
+                <ExpenseCategoriesPage />
+              </RequirePermission>
+            </RequireSuperAdmin>
           }
         />
         <Route
@@ -139,7 +227,7 @@ function AuthenticatedRoutes() {
         <Route
           path="/admin"
           element={
-            <RequirePermission permission="users.manage">
+            <RequirePermission permission="users.view">
               <AdminPage />
             </RequirePermission>
           }
@@ -160,7 +248,14 @@ function AuthenticatedRoutes() {
             </RequirePermission>
           }
         />
-        <Route path="/settings" element={<SettingsPage />} />
+        <Route
+          path="/settings"
+          element={
+            <RequirePermission anyPermissions={['settings.manage', 'backup.manage', 'demo.reset']}>
+              <SettingsPage />
+            </RequirePermission>
+          }
+        />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </AppShell>

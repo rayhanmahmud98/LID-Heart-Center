@@ -2,27 +2,33 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { KeyRound, Lock, Plus, ShieldAlert, ShieldCheck, UserX, X } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import { useAuth } from '../context/AuthContext.tsx';
-import { ROLE_LABELS } from '../shared/rbac.ts';
-import type { AccountStatus, AuditLog, PermissionKey, UserRecord, UserRole } from '../shared/types.ts';
+import {
+  ASSIGNABLE_ROLES,
+  isSuperAdmin as checkIsSuperAdmin,
+  PERMISSION_GROUPS,
+  ROLE_LABELS,
+  SUPER_ADMIN_ONLY_PERMISSIONS,
+  toCanonicalRole,
+} from '../shared/rbac.ts';
+import type {
+  AccountStatus,
+  AuditLog,
+  PermissionGroup,
+  PermissionKey,
+  UserRecord,
+  UserRole,
+} from '../shared/types.ts';
 
 interface AdminPayload {
   users: UserRecord[];
   allPermissions: PermissionKey[];
+  permissionGroups?: PermissionGroup[];
   roleDefaults: Record<UserRole, PermissionKey[]>;
   recentUserActivity: AuditLog[];
 }
 
-const ASSIGNABLE_ROLES: UserRole[] = [
-  'SYSTEM_ADMIN',
-  'CLINIC_MANAGER',
-  'RECEPTIONIST',
-  'ACCOUNTANT',
-  'DOCTOR',
-  'EECP_OPERATOR',
-];
-
 export function AdminPage() {
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, isSuperAdmin: actorIsSuperAdmin, can } = useAuth();
   const [data, setData] = useState<AdminPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -31,7 +37,7 @@ export function AdminPage() {
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingUser, setEditingUser] = useState<UserRecord | null>(null);
-  const [editRole, setEditRole] = useState<UserRole>('RECEPTIONIST');
+  const [editRole, setEditRole] = useState<UserRole>('EMPLOYEE');
   const [editStatus, setEditStatus] = useState<AccountStatus>('Active');
   const [editPerms, setEditPerms] = useState<PermissionKey[]>([]);
   const [resetTarget, setResetTarget] = useState<UserRecord | null>(null);
@@ -41,7 +47,7 @@ export function AdminPage() {
     name: '',
     email: '',
     phone: '',
-    role: 'RECEPTIONIST' as UserRole,
+    role: 'EMPLOYEE' as UserRole,
     password: '',
   });
 
@@ -73,8 +79,8 @@ export function AdminPage() {
       });
       setShowCreateModal(false);
       setModalError('');
-      setCreateForm({ name: '', email: '', phone: '', role: 'RECEPTIONIST', password: '' });
-      setFeedback(`Created user ${res.user.name} (${ROLE_LABELS[res.user.role]}).`);
+      setCreateForm({ name: '', email: '', phone: '', role: 'EMPLOYEE', password: '' });
+      setFeedback(`Created user ${res.user.name} (${ROLE_LABELS[toCanonicalRole(res.user.role)]}).`);
       await load();
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Unable to create user.');
@@ -84,7 +90,7 @@ export function AdminPage() {
   const openEditModal = (u: UserRecord) => {
     setModalError('');
     setEditingUser(u);
-    setEditRole(u.role);
+    setEditRole(toCanonicalRole(u.role));
     setEditStatus(u.status);
     setEditPerms([...u.permissions]);
   };
@@ -95,13 +101,19 @@ export function AdminPage() {
     setModalError('');
     setFeedback('');
     try {
+      const payload: Record<string, unknown> = {};
+      if (can('users.edit')) {
+        payload.role = editRole;
+      }
+      if (can('users.deactivate')) {
+        payload.status = editStatus;
+      }
+      if (can('users.permissions.manage')) {
+        payload.permissions = editPerms;
+      }
       await apiFetch(`/api/admin/users/${editingUser.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({
-          role: editRole,
-          status: editStatus,
-          permissions: editPerms,
-        }),
+        body: JSON.stringify(payload),
       });
       setFeedback(`Updated access permissions for ${editingUser.name}.`);
       setEditingUser(null);
@@ -143,6 +155,7 @@ export function AdminPage() {
   };
 
   const togglePerm = (perm: PermissionKey) => {
+    if (!actorIsSuperAdmin && SUPER_ADMIN_ONLY_PERMISSIONS.has(perm)) return;
     setEditPerms((prev) =>
       prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm],
     );
@@ -151,6 +164,14 @@ export function AdminPage() {
   if (loading && !data) {
     return <div className="p-8 text-sm text-slate-500">Loading administration &amp; RBAC hierarchy...</div>;
   }
+
+  const permissionGroups = data?.permissionGroups ?? PERMISSION_GROUPS;
+  const editingTargetIsSuperAdmin = editingUser ? checkIsSuperAdmin(editingUser) : false;
+  const editingTargetIsAdmin = editingUser ? toCanonicalRole(editingUser.role) === 'ADMIN' : false;
+  const canEditModalTarget =
+    editingUser &&
+    (!editingTargetIsSuperAdmin || currentUser?.id === editingUser.id) &&
+    (!editingTargetIsAdmin || actorIsSuperAdmin);
 
   return (
     <div className="space-y-6">
@@ -167,28 +188,30 @@ export function AdminPage() {
         </div>
       )}
 
-      {/* Main Admin Protection Governance Banner */}
+      {/* Super Admin Ownership Protection Governance Banner */}
       <div className="bg-slate-900 text-white rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1 max-w-2xl">
           <div className="flex items-center gap-2 font-display text-sm font-bold">
             <ShieldAlert className="w-4 h-4 text-[#DC2626]" aria-hidden="true" />
-            <span>Hierarchical Ownership Governance &amp; Protected Main Admin</span>
+            <span>Four-Role RBAC Hierarchy &amp; Protected Super Admin</span>
           </div>
           <p className="text-xs text-slate-300 leading-relaxed">
-            The <strong>Main Admin (Clinic Owner)</strong> holds absolute protected authority. System Admins, Managers, and Staff cannot delete, deactivate, demote, or strip permissions from the Main Admin—enforced server-side and in PostgreSQL triggers.
+            Active roles: <strong>Super Admin</strong>, <strong>Admin</strong>, <strong>Manager</strong>, and <strong>Employee</strong>. Only the <strong>Super Admin (Clinic Owner)</strong> can manage Admin accounts, doctors, consultation fees, EECP machines, cabins, expense categories, and service pricing.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setModalError('');
-            setShowCreateModal(true);
-          }}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#DC2626] hover:bg-[#b91c1c] text-white rounded-lg text-xs font-semibold shrink-0"
-        >
-          <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>Create ERP User</span>
-        </button>
+        {can('users.create') && (
+          <button
+            type="button"
+            onClick={() => {
+              setModalError('');
+              setShowCreateModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#DC2626] hover:bg-[#b91c1c] text-white rounded-lg text-xs font-semibold shrink-0"
+          >
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            <span>Create ERP User</span>
+          </button>
+        )}
       </div>
 
       {/* Users & RBAC Table */}
@@ -213,68 +236,76 @@ export function AdminPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {(data?.users ?? []).map((u) => (
-                <tr key={u.id} className="hover:bg-slate-50/70">
-                  <td className="py-3 px-4">
-                    <div className="font-semibold text-slate-900 flex items-center gap-1.5">
-                      <span>{u.name}</span>
-                      {u.isMainAdmin && (
-                        <Lock className="w-3.5 h-3.5 text-[#DC2626]" aria-label="Protected Main Admin" />
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      {u.userCode} · {u.email}
-                    </div>
-                  </td>
-                  <td className="py-3 px-4 font-semibold text-slate-800">
-                    {ROLE_LABELS[u.role]}
-                  </td>
-                  <td className="py-3 px-4 font-mono text-slate-600 tabular-nums">
-                    {u.permissions.length} / {data?.allPermissions.length ?? 0} granted
-                  </td>
-                  <td className="py-3 px-4">
-                    <span className={`font-semibold ${u.status === 'Active' ? 'text-emerald-700' : 'text-[#DC2626]'}`}>
-                      {u.status}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 font-mono text-[11px] text-slate-500">
-                    {u.lastLogin ? u.lastLogin.replace('T', ' ').slice(0, 16) : 'Never'}
-                  </td>
-                  <td className="py-3 px-4 text-right">
-                    <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(u)}
-                        className="px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 font-medium text-slate-700"
-                      >
-                        Permissions &amp; Role
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModalError('');
-                          setResetTarget(u);
-                          setNewPassword('');
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 font-medium text-slate-700"
-                      >
-                        <KeyRound className="w-3 h-3" />
-                        <span>Reset PW</span>
-                      </button>
-                      {!u.isMainAdmin && (
-                        <button
-                          type="button"
-                          onClick={() => void handleDeactivate(u)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 border border-red-200 text-[#DC2626] rounded hover:bg-red-50 font-medium"
-                        >
-                          <UserX className="w-3 h-3" />
-                          <span>Deactivate</span>
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {(data?.users ?? []).map((u) => {
+                const targetIsOwner = checkIsSuperAdmin(u);
+                const canonical = toCanonicalRole(u.role);
+                return (
+                  <tr key={u.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                        <span>{u.name}</span>
+                        {targetIsOwner && (
+                          <Lock className="w-3.5 h-3.5 text-[#DC2626]" aria-label="Protected Super Admin" />
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {u.userCode} · {u.email}
+                      </div>
+                    </td>
+                    <td className="py-3 px-4 font-semibold text-slate-800">
+                      {ROLE_LABELS[canonical]}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-slate-600 tabular-nums">
+                      {u.permissions.length} / {data?.allPermissions.length ?? 0} granted
+                    </td>
+                    <td className="py-3 px-4">
+                      <span className={`font-semibold ${u.status === 'Active' ? 'text-emerald-700' : 'text-[#DC2626]'}`}>
+                        {u.status}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 font-mono text-[11px] text-slate-500">
+                      {u.lastLogin ? u.lastLogin.replace('T', ' ').slice(0, 16) : 'Never'}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        {(can('users.edit') || can('users.permissions.manage') || can('users.deactivate')) && (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(u)}
+                            className="px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 font-medium text-slate-700"
+                          >
+                            Permissions &amp; Role
+                          </button>
+                        )}
+                        {can('users.edit') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalError('');
+                              setResetTarget(u);
+                              setNewPassword('');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 font-medium text-slate-700"
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            <span>Reset PW</span>
+                          </button>
+                        )}
+                        {can('users.deactivate') && !targetIsOwner && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeactivate(u)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 border border-red-200 text-[#DC2626] rounded hover:bg-red-50 font-medium"
+                          >
+                            <UserX className="w-3 h-3" />
+                            <span>Deactivate</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
               {(data?.users ?? []).length === 0 && (
                 <tr>
                   <td colSpan={6} className="py-8 text-center text-slate-500">
@@ -356,7 +387,7 @@ export function AdminPage() {
               <div>
                 <label className="block font-semibold mb-1">Assigned Role *</label>
                 <select value={createForm.role} onChange={(e) => setCreateForm((f) => ({ ...f, role: e.target.value as UserRole }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white">
-                  {ASSIGNABLE_ROLES.filter((r) => r !== 'SYSTEM_ADMIN' || currentUser?.isMainAdmin).map((r) => (
+                  {ASSIGNABLE_ROLES.filter((r) => r !== 'ADMIN' || actorIsSuperAdmin).map((r) => (
                     <option key={r} value={r}>{ROLE_LABELS[r]}</option>
                   ))}
                 </select>
@@ -386,13 +417,15 @@ export function AdminPage() {
       {/* Edit Role & Granular Permissions Modal */}
       {editingUser && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-2xl w-full border border-slate-200 shadow-xl overflow-hidden max-h-[92vh] flex flex-col text-xs">
+          <div className="bg-white rounded-2xl max-w-3xl w-full border border-slate-200 shadow-xl overflow-hidden max-h-[92vh] flex flex-col text-xs">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <div>
                 <h3 className="font-display text-base font-bold text-slate-900">
                   Manage Role &amp; Granular Permissions — {editingUser.name}
                 </h3>
-                <div className="text-slate-500">{editingUser.email} · {editingUser.isMainAdmin ? 'Protected Main Admin' : editingUser.userCode}</div>
+                <div className="text-slate-500">
+                  {editingUser.email} · {editingTargetIsSuperAdmin ? 'Protected Super Admin' : editingUser.userCode}
+                </div>
               </div>
               <button
                 type="button"
@@ -416,7 +449,7 @@ export function AdminPage() {
                   <label className="block font-semibold mb-1">Role</label>
                   <select
                     value={editRole}
-                    disabled={editingUser.isMainAdmin}
+                    disabled={editingTargetIsSuperAdmin || !can('users.edit') || (editingTargetIsAdmin && !actorIsSuperAdmin)}
                     onChange={(e) => {
                       const nextR = e.target.value as UserRole;
                       setEditRole(nextR);
@@ -426,8 +459,8 @@ export function AdminPage() {
                     }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
                   >
-                    {editingUser.isMainAdmin && <option value="MAIN_ADMIN">{ROLE_LABELS.MAIN_ADMIN}</option>}
-                    {ASSIGNABLE_ROLES.map((r) => (
+                    {editingTargetIsSuperAdmin && <option value="SUPER_ADMIN">{ROLE_LABELS.SUPER_ADMIN}</option>}
+                    {ASSIGNABLE_ROLES.filter((r) => r !== 'ADMIN' || actorIsSuperAdmin || editRole === 'ADMIN').map((r) => (
                       <option key={r} value={r}>{ROLE_LABELS[r]}</option>
                     ))}
                   </select>
@@ -436,7 +469,7 @@ export function AdminPage() {
                   <label className="block font-semibold mb-1">Account Status</label>
                   <select
                     value={editStatus}
-                    disabled={editingUser.isMainAdmin}
+                    disabled={editingTargetIsSuperAdmin || !can('users.deactivate')}
                     onChange={(e) => setEditStatus(e.target.value as AccountStatus)}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
                   >
@@ -448,18 +481,45 @@ export function AdminPage() {
               </div>
 
               <div>
-                <div className="font-semibold text-slate-900 mb-2">Granular Permissions Matrix</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-64 overflow-y-auto p-3 border border-slate-200 rounded-xl bg-slate-50">
-                  {(data?.allPermissions ?? []).map((perm) => (
-                    <label key={perm} className="flex items-center gap-2 cursor-pointer text-[11px] font-mono text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={editPerms.includes(perm)}
-                        disabled={editingUser.isMainAdmin}
-                        onChange={() => togglePerm(perm)}
-                      />
-                      <span className="truncate">{perm}</span>
-                    </label>
+                <div className="font-semibold text-slate-900 mb-2">
+                  Granular Permissions Matrix ({editPerms.length} selected)
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-80 overflow-y-auto p-3 border border-slate-200 rounded-xl bg-slate-50">
+                  {permissionGroups.map((group) => (
+                    <div key={group.id} className="bg-white border border-slate-200 rounded-lg p-3 space-y-1.5">
+                      <div className="font-semibold text-slate-900 text-[11px] border-b border-slate-100 pb-1">
+                        {group.label}
+                      </div>
+                      <div className="space-y-1">
+                        {group.permissions.map((perm) => {
+                          const ownerOnly = Boolean(perm.superAdminOnly);
+                          const disabled =
+                            editingTargetIsSuperAdmin ||
+                            !can('users.permissions.manage') ||
+                            (ownerOnly && !actorIsSuperAdmin);
+                          return (
+                            <label
+                              key={perm.key}
+                              className={`flex items-start gap-2 text-[11px] ${
+                                disabled ? 'text-slate-400 cursor-not-allowed' : 'text-slate-700 cursor-pointer'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={editPerms.includes(perm.key)}
+                                disabled={disabled}
+                                onChange={() => togglePerm(perm.key)}
+                                className="mt-0.5"
+                              />
+                              <span className="leading-tight">
+                                <span className="block font-medium text-slate-800">{perm.label}</span>
+                                <span className="font-mono text-[10px] text-slate-400">{perm.key}</span>
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
                   ))}
                 </div>
               </div>
@@ -475,9 +535,11 @@ export function AdminPage() {
                 >
                   Cancel
                 </button>
-                <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">
-                  Save Permissions
-                </button>
+                {canEditModalTarget && (
+                  <button type="submit" className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold">
+                    Save Permissions
+                  </button>
+                )}
               </div>
             </form>
           </div>

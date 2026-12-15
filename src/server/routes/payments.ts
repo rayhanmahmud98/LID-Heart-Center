@@ -16,7 +16,15 @@ import {
   numberToWordsBDT,
 } from '../../shared/money.ts';
 import { hasPermission } from '../../shared/rbac.ts';
-import type { ProviderSnapshot } from '../../shared/types.ts';
+import { validateConsultationPaymentCandidate } from '../../shared/serviceRules.ts';
+import type {
+  AppointmentServiceType,
+  InstallmentPlan,
+  Payment,
+  ProviderSnapshot,
+  Refund,
+  ServiceEnrollment,
+} from '../../shared/types.ts';
 import { paymentCreateSchema, refundCreateSchema } from '../../shared/validation.ts';
 
 const router = Router();
@@ -25,47 +33,82 @@ const rejectSchema = z.object({
   reason: z.string().trim().min(5, 'Rejection reason (min 5 characters) is required').max(400),
 });
 
-const installmentCreateSchema = z.object({
-  treatmentId: z.string().min(1),
-  patientId: z.string().min(1),
-  installmentNumber: z.coerce.number().int().min(1),
-  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  amountBdt: z.coerce.number().positive(),
-  notes: z.string().max(300).default(''),
-});
+const installmentCreateSchema = z
+  .object({
+    treatmentId: z.string().nullable().optional(),
+    serviceEnrollmentId: z.string().nullable().optional(),
+    patientId: z.string().min(1),
+    installmentNumber: z.coerce.number().int().min(1),
+    dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    amountBdt: z.coerce.number().positive(),
+    notes: z.string().max(300).default(''),
+  })
+  .refine((data) => Boolean((data.serviceEnrollmentId && data.serviceEnrollmentId.trim()) || (data.treatmentId && data.treatmentId.trim())), {
+    message: 'Provide a treatmentId or serviceEnrollmentId for the installment.',
+  });
 
 const installmentUpdateSchema = z.object({
   status: z.enum(['Pending', 'Paid', 'Overdue', 'Waived']),
   notes: z.string().max(300).optional(),
 });
 
+function matchesEnrollmentLink(
+  enrollment: Pick<ServiceEnrollment, 'id' | 'legacyTreatmentId'>,
+  record: { serviceEnrollmentId?: string | null; treatmentId?: string | null },
+): boolean {
+  if (record.serviceEnrollmentId && record.serviceEnrollmentId === enrollment.id) return true;
+  if (
+    enrollment.legacyTreatmentId &&
+    record.treatmentId &&
+    record.treatmentId === enrollment.legacyTreatmentId
+  ) {
+    return true;
+  }
+  return false;
+}
+
 router.get('/', requireAuth, requirePermission('payments.view', 'Payments'), async (req, res) => {
   try {
     const q = String(req.query.q ?? '').trim().toLowerCase();
+    const serviceType = String(req.query.serviceType ?? '').trim();
     const repo = getRepository();
 
     const data = await repo.withTransaction(async (tx) => {
-      const [payments, refunds, installments, treatments, patients, bankProviders, mfsProviders] =
-        await Promise.all([
-          tx.listPayments(),
-          tx.listRefunds(),
-          tx.listInstallments(),
-          tx.listTreatments(),
-          tx.listPatients(),
-          tx.listBankProviders(),
-          tx.listMfsProviders(),
-        ]);
+      const [
+        payments,
+        refunds,
+        installments,
+        treatments,
+        serviceEnrollments,
+        appointments,
+        patients,
+        bankProviders,
+        mfsProviders,
+      ] = await Promise.all([
+        tx.listPayments(),
+        tx.listRefunds(),
+        tx.listInstallments(),
+        tx.listTreatments(),
+        tx.listServiceEnrollments(),
+        tx.listAppointments(),
+        tx.listPatients(),
+        tx.listBankProviders(),
+        tx.listMfsProviders(),
+      ]);
 
-      const filteredPayments = q
-        ? payments.filter(
-            (p) =>
-              p.paymentCode.toLowerCase().includes(q) ||
-              p.receiptNumber.toLowerCase().includes(q) ||
-              p.externalTrxId.toLowerCase().includes(q) ||
-              p.patientName.toLowerCase().includes(q) ||
-              p.patientCode.toLowerCase().includes(q),
-          )
-        : payments;
+      const filteredPayments = payments.filter((p) => {
+        if (serviceType && serviceType !== 'ALL' && (p.serviceType ?? 'EECP') !== serviceType) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          p.paymentCode.toLowerCase().includes(q) ||
+          p.receiptNumber.toLowerCase().includes(q) ||
+          p.externalTrxId.toLowerCase().includes(q) ||
+          p.patientName.toLowerCase().includes(q) ||
+          p.patientCode.toLowerCase().includes(q)
+        );
+      });
 
       const patientMap = new Map(patients.map((p) => [p.id, p]));
       const enrichedInstallments = installments.map((i) => ({
@@ -73,6 +116,46 @@ router.get('/', requireAuth, requirePermission('payments.view', 'Payments'), asy
         patientName: patientMap.get(i.patientId)?.fullName ?? 'Unknown',
         patientCode: patientMap.get(i.patientId)?.patientCode ?? '',
       }));
+
+      const enrichedEnrollments = serviceEnrollments.map((se) => {
+        const verifiedPaid = payments
+          .filter((p) => matchesEnrollmentLink(se, p) && p.verificationStatus === 'Verified')
+          .reduce((acc, p) => acc + p.amountPaisa, 0);
+        const verifiedRefund = refunds
+          .filter((r) => matchesEnrollmentLink(se, r) && r.verificationStatus === 'Verified')
+          .reduce((acc, r) => acc + r.amountPaisa, 0);
+        return {
+          ...se,
+          patientName: patientMap.get(se.patientId)?.fullName ?? 'Unknown',
+          patientCode: patientMap.get(se.patientId)?.patientCode ?? '',
+          verifiedPaidPaisa: verifiedPaid,
+          remainingBalancePaisa: calculateRemainingBalancePaisa({
+            netPackagePaisa: se.netPackagePaisa,
+            verifiedPaymentsPaisa: verifiedPaid,
+            verifiedRefundsPaisa: verifiedRefund,
+          }),
+        };
+      });
+
+      const consultations = appointments
+        .filter((a) => a.appointmentType === 'Doctor Consultation')
+        .map((a) => {
+          const paid = payments
+            .filter((p) => p.appointmentId === a.id && p.verificationStatus === 'Verified')
+            .reduce((acc, p) => acc + p.amountPaisa, 0);
+          const refunded = refunds
+            .filter((r) => r.appointmentId === a.id && r.verificationStatus === 'Verified')
+            .reduce((acc, r) => acc + r.amountPaisa, 0);
+          return {
+            ...a,
+            verifiedPaidPaisa: paid,
+            remainingFeePaisa: calculateRemainingBalancePaisa({
+              netPackagePaisa: a.consultationFeePaisa ?? 0,
+              verifiedPaymentsPaisa: paid,
+              verifiedRefundsPaisa: refunded,
+            }),
+          };
+        });
 
       return {
         payments: filteredPayments,
@@ -83,6 +166,8 @@ router.get('/', requireAuth, requirePermission('payments.view', 'Payments'), asy
           patientName: patientMap.get(t.patientId)?.fullName ?? 'Unknown',
           patientCode: patientMap.get(t.patientId)?.patientCode ?? '',
         })),
+        serviceEnrollments: enrichedEnrollments,
+        consultations,
         patients: patients.filter((p) => p.status !== 'Archived'),
         activeBanks: bankProviders.filter((b) => b.status === 'Active'),
         activeMfs: mfsProviders.filter((m) => m.status === 'Active'),
@@ -107,20 +192,117 @@ router.post('/', requireAuth, requirePermission('payments.create', 'Payments'), 
 
   try {
     const payment = await repo.withTransaction(async (tx) => {
-      const [patient, treatment, settings, allPayments, allRefunds] = await Promise.all([
+      const [patient, settings, allPayments, allRefunds] = await Promise.all([
         tx.findPatientById(parsed.data.patientId),
-        tx.findTreatmentById(parsed.data.treatmentId),
         tx.getSettings(),
         tx.listPayments(),
         tx.listRefunds(),
       ]);
 
       if (!patient) throw new Error('Patient not found.');
-      if (!treatment || treatment.patientId !== patient.id) {
-        throw new Error('Treatment package does not belong to the selected patient.');
-      }
 
       const amountPaisa = bdtToPaisa(parsed.data.amountBdt);
+      const isConsultation =
+        Boolean(parsed.data.appointmentId) || parsed.data.serviceType === 'CONSULTATION';
+
+      let resolvedServiceType: AppointmentServiceType = 'EECP';
+      let resolvedTreatmentId = '';
+      let resolvedEnrollmentId: string | null = null;
+      let resolvedAppointmentId: string | null = null;
+      let previousBalancePaisa = 0;
+
+      if (isConsultation) {
+        if (!parsed.data.appointmentId) {
+          throw new Error('appointmentId is required for Doctor Consultation fee payments.');
+        }
+        const apt = await tx.findAppointmentById(parsed.data.appointmentId);
+        if (!apt) throw new Error('Doctor Consultation appointment not found.');
+
+        const aptPayments = allPayments.filter((p) => p.appointmentId === apt.id);
+        const verifiedPaid = aptPayments
+          .filter((p) => p.verificationStatus === 'Verified')
+          .reduce((acc, p) => acc + p.amountPaisa, 0);
+        const pendingPaid = aptPayments
+          .filter((p) => p.verificationStatus === 'Pending Verification')
+          .reduce((acc, p) => acc + p.amountPaisa, 0);
+        const verifiedRef = allRefunds
+          .filter((r) => r.appointmentId === apt.id && r.verificationStatus === 'Verified')
+          .reduce((acc, r) => acc + r.amountPaisa, 0);
+
+        const check = validateConsultationPaymentCandidate({
+          appointment: apt,
+          patientId: patient.id,
+          verifiedPaymentsPaisa: verifiedPaid,
+          pendingPaymentsPaisa: pendingPaid,
+          verifiedRefundsPaisa: verifiedRef,
+          amountPaisa,
+        });
+
+        resolvedServiceType = 'CONSULTATION';
+        resolvedAppointmentId = apt.id;
+        resolvedEnrollmentId = null;
+        resolvedTreatmentId = '';
+        previousBalancePaisa = check.feeDueBeforePaisa;
+      } else {
+        const targetId = parsed.data.serviceEnrollmentId || parsed.data.treatmentId || '';
+        if (!targetId) {
+          throw new Error('Provide a treatmentId, serviceEnrollmentId, or appointmentId for payment.');
+        }
+
+        let enrollment = await tx.findServiceEnrollmentById(targetId);
+        const treatment = await tx.findTreatmentById(parsed.data.treatmentId || targetId);
+        if (!enrollment && treatment) {
+          enrollment = {
+            id: treatment.serviceEnrollmentId ?? treatment.id,
+            enrollmentCode: treatment.treatmentCode,
+            patientId: treatment.patientId,
+            serviceType: 'EECP',
+            legacyTreatmentId: treatment.id,
+            assignedDoctorId: treatment.doctorId ?? null,
+            legacyDoctorStaffId: treatment.assignedDoctorId,
+            packageFeePaisa: treatment.packageFeePaisa,
+            discountPaisa: treatment.discountPaisa,
+            netPackagePaisa: treatment.netPackagePaisa,
+            startDate: treatment.startDate,
+            expectedCompletionDate: treatment.expectedCompletionDate,
+            paymentDeadlineDate: treatment.paymentDeadlineDate ?? treatment.startDate,
+            originalPaymentDeadlineDate: treatment.originalPaymentDeadlineDate ?? treatment.startDate,
+            paymentDeadlineExtendedAt: null,
+            paymentDeadlineExtensionReason: '',
+            paymentDeadlineExtendedBy: null,
+            targetSessions: treatment.totalSessionsTarget,
+            completedSessionsCount: treatment.completedSessionsCount,
+            protocolVersion: treatment.protocolVersion ?? 1,
+            status: treatment.status,
+            notes: '',
+            completedAt: treatment.completedAt,
+            createdAt: treatment.createdAt,
+            updatedAt: treatment.updatedAt,
+          };
+        }
+
+        if (!enrollment || enrollment.patientId !== patient.id) {
+          throw new Error('Service enrollment or treatment package does not belong to the selected patient.');
+        }
+
+        const verifiedPaidBefore = allPayments
+          .filter((p) => matchesEnrollmentLink(enrollment!, p) && p.verificationStatus === 'Verified')
+          .reduce((acc, p) => acc + p.amountPaisa, 0);
+        const verifiedRefundsBefore = allRefunds
+          .filter((r) => matchesEnrollmentLink(enrollment!, r) && r.verificationStatus === 'Verified')
+          .reduce((acc, r) => acc + r.amountPaisa, 0);
+
+        previousBalancePaisa = calculateRemainingBalancePaisa({
+          netPackagePaisa: enrollment.netPackagePaisa,
+          verifiedPaymentsPaisa: verifiedPaidBefore,
+          verifiedRefundsPaisa: verifiedRefundsBefore,
+        });
+
+        resolvedServiceType = enrollment.serviceType;
+        resolvedEnrollmentId = enrollment.id;
+        resolvedTreatmentId = enrollment.legacyTreatmentId ?? '';
+      }
+
       const isCash = parsed.data.paymentMethod === 'Cash';
       const isMfsOrBank =
         parsed.data.paymentMethod === 'bKash/MFS' ||
@@ -194,19 +376,6 @@ router.post('/', requireAuth, requirePermission('payments.create', 'Payments'), 
         }
       }
 
-      const verifiedPaidBefore = allPayments
-        .filter((p) => p.treatmentId === treatment.id && p.verificationStatus === 'Verified')
-        .reduce((acc, p) => acc + p.amountPaisa, 0);
-      const verifiedRefundsBefore = allRefunds
-        .filter((r) => r.treatmentId === treatment.id && r.verificationStatus === 'Verified')
-        .reduce((acc, r) => acc + r.amountPaisa, 0);
-
-      const previousBalancePaisa = calculateRemainingBalancePaisa({
-        netPackagePaisa: treatment.netPackagePaisa,
-        verifiedPaymentsPaisa: verifiedPaidBefore,
-        verifiedRefundsPaisa: verifiedRefundsBefore,
-      });
-
       const autoConfirmCash =
         isCash && Boolean(parsed.data.confirmCashImmediately) && hasPermission(actor, 'payments.verify');
 
@@ -218,14 +387,17 @@ router.post('/', requireAuth, requirePermission('payments.create', 'Payments'), 
       const now = new Date().toISOString();
       const seq = nextSequenceFromCodes(allPayments.map((p) => p.paymentCode));
       const rcpSeq = nextSequenceFromCodes(allPayments.map((p) => p.receiptNumber));
-      const created = {
+      const created: Payment = {
         id: `pay-${crypto.randomUUID().slice(0, 8)}`,
         paymentCode: `PAY-${String(seq).padStart(4, '0')}`,
         receiptNumber: `${settings.receiptPrefix}-${getDhakaYear()}-${String(rcpSeq).padStart(4, '0')}`,
         patientId: patient.id,
         patientCode: patient.patientCode,
         patientName: patient.fullName,
-        treatmentId: treatment.id,
+        treatmentId: resolvedTreatmentId,
+        serviceEnrollmentId: resolvedEnrollmentId,
+        serviceType: resolvedServiceType,
+        appointmentId: resolvedAppointmentId,
         paymentDatetime: parsed.data.paymentDatetime,
         amountPaisa,
         paymentMethod: parsed.data.paymentMethod,
@@ -255,9 +427,12 @@ router.post('/', requireAuth, requirePermission('payments.create', 'Payments'), 
           module: 'Payments',
           recordType: 'Payment',
           recordId: created.id,
-          description: `Recorded ${created.paymentMethod} payment ${created.paymentCode} (${created.receiptNumber}) for ${patient.fullName}, status: ${created.verificationStatus}.`,
+          description: `Recorded ${created.paymentMethod} ${resolvedServiceType} payment ${created.paymentCode} (${created.receiptNumber}) for ${patient.fullName}, status: ${created.verificationStatus}.`,
           newValues: {
             paymentCode: created.paymentCode,
+            serviceType: created.serviceType,
+            serviceEnrollmentId: created.serviceEnrollmentId,
+            appointmentId: created.appointmentId,
             amountPaisa: created.amountPaisa,
             externalTrxId: created.externalTrxId,
             verificationStatus: created.verificationStatus,
@@ -289,31 +464,56 @@ router.post('/:id/verify', requireAuth, requirePermission('payments.verify', 'Pa
         throw new Error('Rejected payments cannot be verified directly. Create a new payment entry instead.');
       }
 
-      const [treatment, allPayments, allRefunds] = await Promise.all([
-        tx.findTreatmentById(pay.treatmentId),
-        tx.listPayments(),
-        tx.listRefunds(),
-      ]);
-      if (!treatment) throw new Error('Associated treatment package not found.');
+      const [allPayments, allRefunds] = await Promise.all([tx.listPayments(), tx.listRefunds()]);
 
-      const verifiedPaidBefore = allPayments
-        .filter((p) => p.treatmentId === treatment.id && p.verificationStatus === 'Verified')
-        .reduce((acc, p) => acc + p.amountPaisa, 0);
-      const verifiedRefundsBefore = allRefunds
-        .filter((r) => r.treatmentId === treatment.id && r.verificationStatus === 'Verified')
-        .reduce((acc, r) => acc + r.amountPaisa, 0);
+      let prevBalance = 0;
+      if (pay.serviceType === 'CONSULTATION' || pay.appointmentId) {
+        const apt = pay.appointmentId ? await tx.findAppointmentById(pay.appointmentId) : null;
+        if (!apt) throw new Error('Associated Doctor Consultation appointment not found.');
+        const verifiedPaidBefore = allPayments
+          .filter((p) => p.appointmentId === apt.id && p.verificationStatus === 'Verified')
+          .reduce((acc, p) => acc + p.amountPaisa, 0);
+        const verifiedRefundsBefore = allRefunds
+          .filter((r) => r.appointmentId === apt.id && r.verificationStatus === 'Verified')
+          .reduce((acc, r) => acc + r.amountPaisa, 0);
+        prevBalance = calculateRemainingBalancePaisa({
+          netPackagePaisa: apt.consultationFeePaisa ?? 0,
+          verifiedPaymentsPaisa: verifiedPaidBefore,
+          verifiedRefundsPaisa: verifiedRefundsBefore,
+        });
+      } else {
+        const enrollment = pay.serviceEnrollmentId
+          ? await tx.findServiceEnrollmentById(pay.serviceEnrollmentId)
+          : null;
+        const treatment = pay.treatmentId ? await tx.findTreatmentById(pay.treatmentId) : null;
+        const netPackagePaisa = enrollment?.netPackagePaisa ?? treatment?.netPackagePaisa;
+        if (netPackagePaisa === undefined) {
+          throw new Error('Associated service enrollment or treatment package not found.');
+        }
 
-      const prevBalance = calculateRemainingBalancePaisa({
-        netPackagePaisa: treatment.netPackagePaisa,
-        verifiedPaymentsPaisa: verifiedPaidBefore,
-        verifiedRefundsPaisa: verifiedRefundsBefore,
-      });
+        const linkRef: Pick<ServiceEnrollment, 'id' | 'legacyTreatmentId'> = {
+          id: enrollment?.id ?? pay.serviceEnrollmentId ?? pay.treatmentId,
+          legacyTreatmentId: enrollment?.legacyTreatmentId ?? (pay.treatmentId || null),
+        };
+        const verifiedPaidBefore = allPayments
+          .filter((p) => matchesEnrollmentLink(linkRef, p) && p.verificationStatus === 'Verified')
+          .reduce((acc, p) => acc + p.amountPaisa, 0);
+        const verifiedRefundsBefore = allRefunds
+          .filter((r) => matchesEnrollmentLink(linkRef, r) && r.verificationStatus === 'Verified')
+          .reduce((acc, r) => acc + r.amountPaisa, 0);
 
-      const next = {
+        prevBalance = calculateRemainingBalancePaisa({
+          netPackagePaisa,
+          verifiedPaymentsPaisa: verifiedPaidBefore,
+          verifiedRefundsPaisa: verifiedRefundsBefore,
+        });
+      }
+
+      const next: Payment = {
         ...pay,
         previousBalancePaisa: prevBalance,
         remainingBalanceSnapshotPaisa: prevBalance - pay.amountPaisa,
-        verificationStatus: 'Verified' as const,
+        verificationStatus: 'Verified',
         verifiedById: actor.id,
         verifiedByName: actor.name,
         verifiedAt: new Date().toISOString(),
@@ -363,9 +563,9 @@ router.post('/:id/reject', requireAuth, requirePermission('payments.verify', 'Pa
         throw new Error(`Only Pending Verification payments can be rejected (current: ${pay.verificationStatus}).`);
       }
 
-      const next = {
+      const next: Payment = {
         ...pay,
-        verificationStatus: 'Rejected' as const,
+        verificationStatus: 'Rejected',
         verifiedById: actor.id,
         verifiedByName: actor.name,
         verifiedAt: new Date().toISOString(),
@@ -414,6 +614,9 @@ router.get('/:id/receipt', requireAuth, requirePermission('payments.view', 'Paym
         patientName: pay.patientName,
         patientCode: pay.patientCode,
         patientPhone: patient?.phone ?? '',
+        serviceType: pay.serviceType ?? 'EECP',
+        serviceEnrollmentId: pay.serviceEnrollmentId ?? null,
+        appointmentId: pay.appointmentId ?? null,
         paymentDatetime: pay.paymentDatetime,
         amountPaisa: pay.amountPaisa,
         amountInWords: numberToWordsBDT(pay.amountPaisa),
@@ -450,21 +653,29 @@ router.post('/installments', requireAuth, requirePermission('payments.create', '
   const actor = req.authUser!;
   try {
     const ins = await repo.withTransaction(async (tx) => {
-      const [patient, treatment] = await Promise.all([
+      const targetId = parsed.data.serviceEnrollmentId || parsed.data.treatmentId || '';
+      const [patient, enrollment, treatment] = await Promise.all([
         tx.findPatientById(parsed.data.patientId),
-        tx.findTreatmentById(parsed.data.treatmentId),
+        targetId ? tx.findServiceEnrollmentById(targetId) : Promise.resolve(null),
+        parsed.data.treatmentId || targetId
+          ? tx.findTreatmentById(parsed.data.treatmentId || targetId)
+          : Promise.resolve(null),
       ]);
-      if (!patient || !treatment || treatment.patientId !== patient.id) {
-        throw new Error('Invalid patient or treatment reference for installment.');
+
+      const ownerPatientId = enrollment?.patientId ?? treatment?.patientId;
+      if (!patient || (!enrollment && !treatment) || ownerPatientId !== patient.id) {
+        throw new Error('Invalid patient or service enrollment/treatment reference for installment.');
       }
-      const created = {
+
+      const created: InstallmentPlan = {
         id: `ins-${crypto.randomUUID().slice(0, 8)}`,
-        treatmentId: parsed.data.treatmentId,
+        treatmentId: enrollment?.legacyTreatmentId ?? treatment?.id ?? '',
+        serviceEnrollmentId: enrollment?.id ?? treatment?.serviceEnrollmentId ?? treatment?.id ?? null,
         patientId: parsed.data.patientId,
         installmentNumber: parsed.data.installmentNumber,
         dueDate: parsed.data.dueDate,
         amountPaisa: bdtToPaisa(parsed.data.amountBdt),
-        status: 'Pending' as const,
+        status: 'Pending',
         notes: parsed.data.notes,
       };
       await tx.insertInstallment(created);
@@ -476,7 +687,11 @@ router.post('/installments', requireAuth, requirePermission('payments.create', '
           recordType: 'InstallmentPlan',
           recordId: created.id,
           description: `Added installment #${created.installmentNumber} due ${created.dueDate}.`,
-          newValues: { amountPaisa: created.amountPaisa, dueDate: created.dueDate },
+          newValues: {
+            amountPaisa: created.amountPaisa,
+            dueDate: created.dueDate,
+            serviceEnrollmentId: created.serviceEnrollmentId,
+          },
           success: true,
           ipAddress: getClientIp(req),
         }),
@@ -542,40 +757,100 @@ router.post('/refunds', requireAuth, requirePermission('payments.refund', 'Payme
 
   try {
     const refund = await repo.withTransaction(async (tx) => {
-      const [patient, treatment, allPayments, allRefunds] = await Promise.all([
+      const [patient, allPayments, allRefunds] = await Promise.all([
         tx.findPatientById(parsed.data.patientId),
-        tx.findTreatmentById(parsed.data.treatmentId),
         tx.listPayments(),
         tx.listRefunds(),
       ]);
-      if (!patient || !treatment || treatment.patientId !== patient.id) {
-        throw new Error('Invalid patient or treatment reference.');
-      }
+      if (!patient) throw new Error('Invalid patient reference.');
 
-      if (parsed.data.paymentId) {
-        const linkedPayment = await tx.findPaymentById(parsed.data.paymentId);
-        if (
-          !linkedPayment ||
-          linkedPayment.treatmentId !== treatment.id ||
-          linkedPayment.patientId !== patient.id ||
-          linkedPayment.verificationStatus !== 'Verified'
-        ) {
-          throw new Error('Referenced payment must be a Verified payment belonging to this patient treatment.');
+      const isConsultation =
+        Boolean(parsed.data.appointmentId) || parsed.data.serviceType === 'CONSULTATION';
+
+      let resolvedServiceType: AppointmentServiceType = 'EECP';
+      let resolvedTreatmentId = '';
+      let resolvedEnrollmentId: string | null = null;
+      let resolvedAppointmentId: string | null = null;
+      let verifiedPaidPaisa = 0;
+      let committedRefundsPaisa = 0;
+
+      if (isConsultation) {
+        if (!parsed.data.appointmentId) {
+          throw new Error('appointmentId is required for Doctor Consultation refunds.');
         }
+        const apt = await tx.findAppointmentById(parsed.data.appointmentId);
+        if (!apt || apt.patientId !== patient.id) {
+          throw new Error('Invalid Doctor Consultation appointment reference.');
+        }
+        if (parsed.data.paymentId) {
+          const linkedPayment = await tx.findPaymentById(parsed.data.paymentId);
+          if (
+            !linkedPayment ||
+            linkedPayment.appointmentId !== apt.id ||
+            linkedPayment.patientId !== patient.id ||
+            linkedPayment.verificationStatus !== 'Verified'
+          ) {
+            throw new Error('Referenced payment must be a Verified payment belonging to this consultation.');
+          }
+        }
+        resolvedServiceType = 'CONSULTATION';
+        resolvedAppointmentId = apt.id;
+        verifiedPaidPaisa = allPayments
+          .filter((p) => p.appointmentId === apt.id && p.verificationStatus === 'Verified')
+          .reduce((acc, p) => acc + p.amountPaisa, 0);
+        committedRefundsPaisa = allRefunds
+          .filter(
+            (r) =>
+              r.appointmentId === apt.id &&
+              (r.verificationStatus === 'Verified' || r.verificationStatus === 'Pending Verification'),
+          )
+          .reduce((acc, r) => acc + r.amountPaisa, 0);
+      } else {
+        const targetId = parsed.data.serviceEnrollmentId || parsed.data.treatmentId || '';
+        if (!targetId) {
+          throw new Error('Provide a treatmentId, serviceEnrollmentId, or appointmentId for refund.');
+        }
+        const enrollment = await tx.findServiceEnrollmentById(targetId);
+        const treatment = await tx.findTreatmentById(parsed.data.treatmentId || targetId);
+        const ownerPatientId = enrollment?.patientId ?? treatment?.patientId;
+        if ((!enrollment && !treatment) || ownerPatientId !== patient.id) {
+          throw new Error('Invalid patient or service enrollment/treatment reference.');
+        }
+
+        const linkRef: Pick<ServiceEnrollment, 'id' | 'legacyTreatmentId'> = {
+          id: enrollment?.id ?? treatment!.id,
+          legacyTreatmentId: enrollment?.legacyTreatmentId ?? treatment?.id ?? null,
+        };
+
+        if (parsed.data.paymentId) {
+          const linkedPayment = await tx.findPaymentById(parsed.data.paymentId);
+          if (
+            !linkedPayment ||
+            !matchesEnrollmentLink(linkRef, linkedPayment) ||
+            linkedPayment.patientId !== patient.id ||
+            linkedPayment.verificationStatus !== 'Verified'
+          ) {
+            throw new Error('Referenced payment must be a Verified payment belonging to this service enrollment.');
+          }
+        }
+
+        resolvedServiceType = enrollment?.serviceType ?? 'EECP';
+        resolvedEnrollmentId = linkRef.id;
+        resolvedTreatmentId = linkRef.legacyTreatmentId ?? '';
+
+        verifiedPaidPaisa = allPayments
+          .filter((p) => matchesEnrollmentLink(linkRef, p) && p.verificationStatus === 'Verified')
+          .reduce((acc, p) => acc + p.amountPaisa, 0);
+        committedRefundsPaisa = allRefunds
+          .filter(
+            (r) =>
+              matchesEnrollmentLink(linkRef, r) &&
+              (r.verificationStatus === 'Verified' || r.verificationStatus === 'Pending Verification'),
+          )
+          .reduce((acc, r) => acc + r.amountPaisa, 0);
       }
 
       const amountPaisa = bdtToPaisa(parsed.data.amountBdt);
-      const verifiedPaidPaisa = allPayments
-        .filter((p) => p.treatmentId === treatment.id && p.verificationStatus === 'Verified')
-        .reduce((acc, p) => acc + p.amountPaisa, 0);
-      const committedRefundsPaisa = allRefunds
-        .filter(
-          (r) =>
-            r.treatmentId === treatment.id &&
-            (r.verificationStatus === 'Verified' || r.verificationStatus === 'Pending Verification'),
-        )
-        .reduce((acc, r) => acc + r.amountPaisa, 0);
-
       const maxRefundablePaisa = Math.max(0, verifiedPaidPaisa - committedRefundsPaisa);
       if (amountPaisa > maxRefundablePaisa) {
         throw new Error(
@@ -584,19 +859,22 @@ router.post('/refunds', requireAuth, requirePermission('payments.refund', 'Payme
       }
 
       const refSeq = nextSequenceFromCodes(allRefunds.map((r) => r.refundCode));
-      const created = {
+      const created: Refund = {
         id: `ref-${crypto.randomUUID().slice(0, 8)}`,
         refundCode: `REF-${String(refSeq).padStart(4, '0')}`,
         patientId: patient.id,
         patientCode: patient.patientCode,
         patientName: patient.fullName,
-        treatmentId: treatment.id,
+        treatmentId: resolvedTreatmentId,
+        serviceEnrollmentId: resolvedEnrollmentId,
+        serviceType: resolvedServiceType,
+        appointmentId: resolvedAppointmentId,
         paymentId: parsed.data.paymentId ?? null,
         refundDate: parsed.data.refundDate,
         amountPaisa,
         refundMethod: parsed.data.refundMethod,
         reason: parsed.data.reason,
-        verificationStatus: 'Pending Verification' as const,
+        verificationStatus: 'Pending Verification',
         verifiedById: null,
         verifiedByName: null,
         verifiedAt: null,
@@ -612,8 +890,14 @@ router.post('/refunds', requireAuth, requirePermission('payments.refund', 'Payme
           module: 'Payments',
           recordType: 'Refund',
           recordId: created.id,
-          description: `Recorded refund request ${created.refundCode} for ${patient.fullName}.`,
-          newValues: { amountPaisa: created.amountPaisa, reason: created.reason },
+          description: `Recorded ${resolvedServiceType} refund request ${created.refundCode} for ${patient.fullName}.`,
+          newValues: {
+            amountPaisa: created.amountPaisa,
+            serviceType: created.serviceType,
+            serviceEnrollmentId: created.serviceEnrollmentId,
+            appointmentId: created.appointmentId,
+            reason: created.reason,
+          },
           success: true,
           ipAddress: getClientIp(req),
         }),
@@ -636,9 +920,9 @@ router.post('/refunds/:id/verify', requireAuth, requirePermission('payments.veri
       if (ref.verificationStatus !== 'Pending Verification') {
         throw new Error('Refund is already processed.');
       }
-      const next = {
+      const next: Refund = {
         ...ref,
-        verificationStatus: 'Verified' as const,
+        verificationStatus: 'Verified',
         verifiedById: actor.id,
         verifiedByName: actor.name,
         verifiedAt: new Date().toISOString(),
@@ -682,9 +966,9 @@ router.post('/refunds/:id/reject', requireAuth, requirePermission('payments.veri
       if (ref.verificationStatus !== 'Pending Verification') {
         throw new Error(`Only Pending Verification refunds can be rejected (current: ${ref.verificationStatus}).`);
       }
-      const next = {
+      const next: Refund = {
         ...ref,
-        verificationStatus: 'Rejected' as const,
+        verificationStatus: 'Rejected',
         verifiedById: actor.id,
         verifiedByName: actor.name,
         verifiedAt: new Date().toISOString(),

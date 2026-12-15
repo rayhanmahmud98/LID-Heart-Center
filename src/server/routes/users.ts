@@ -5,6 +5,7 @@ import { hashPassword } from '../crypto.ts';
 import {
   buildAuditLog,
   getClientIp,
+  requireAnyPermission,
   requireAuth,
   requirePermission,
   sanitizeUser,
@@ -15,9 +16,15 @@ import { nextSequenceFromCodes } from '../../shared/date.ts';
 import { bdtToPaisa } from '../../shared/money.ts';
 import {
   ALL_PERMISSIONS,
+  assertPermissionAssignmentAllowed,
   assertUserModificationAllowed,
+  getDefaultPermissionsForRole,
   hasPermission,
+  isSuperAdmin,
+  normalizePermissions,
+  PERMISSION_GROUPS,
   ROLE_DEFAULT_PERMISSIONS,
+  toCanonicalRole,
 } from '../../shared/rbac.ts';
 import type { AuditLog, PermissionKey } from '../../shared/types.ts';
 import { staffCreateSchema, userCreateSchema } from '../../shared/validation.ts';
@@ -35,17 +42,7 @@ const router = Router();
 const userUpdateSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
   phone: z.string().trim().min(6).max(20).optional(),
-  role: z
-    .enum([
-      'MAIN_ADMIN',
-      'SYSTEM_ADMIN',
-      'CLINIC_MANAGER',
-      'RECEPTIONIST',
-      'ACCOUNTANT',
-      'DOCTOR',
-      'EECP_OPERATOR',
-    ])
-    .optional(),
+  role: z.enum(['SUPER_ADMIN', 'ADMIN', 'MANAGER', 'EMPLOYEE']).optional(),
   status: z.enum(['Active', 'Inactive', 'Suspended']).optional(),
   permissions: z.array(z.string()).optional(),
 });
@@ -198,7 +195,7 @@ router.patch('/staff/:id', requireAuth, requirePermission('staff.manage', 'Staff
   }
 });
 
-router.get('/users', requireAuth, requirePermission('users.manage', 'Administration'), async (_req, res) => {
+router.get('/users', requireAuth, requirePermission('users.view', 'Administration'), async (_req, res) => {
   try {
     const repo = getRepository();
     const data = await repo.withTransaction(async (tx) => {
@@ -206,6 +203,7 @@ router.get('/users', requireAuth, requirePermission('users.manage', 'Administrat
       return {
         users: users.map(sanitizeUser),
         allPermissions: ALL_PERMISSIONS,
+        permissionGroups: PERMISSION_GROUPS,
         roleDefaults: ROLE_DEFAULT_PERMISSIONS,
         recentUserActivity: auditLogs.slice(0, 100),
       };
@@ -217,7 +215,7 @@ router.get('/users', requireAuth, requirePermission('users.manage', 'Administrat
   }
 });
 
-router.post('/users', requireAuth, requirePermission('users.manage', 'Administration'), async (req: AuthenticatedRequest, res) => {
+router.post('/users', requireAuth, requirePermission('users.create', 'Administration'), async (req: AuthenticatedRequest, res) => {
   const parsed = userCreateSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid user data' });
@@ -229,12 +227,8 @@ router.post('/users', requireAuth, requirePermission('users.manage', 'Administra
 
   try {
     const created = await repo.withTransaction(async (tx) => {
-      if (
-        parsed.data.role === 'SYSTEM_ADMIN' &&
-        !actor.isMainAdmin &&
-        !hasPermission(actor, 'admin.manage_system_admins')
-      ) {
-        const msg = 'Forbidden: Only the Main Admin can create System Admin accounts.';
+      if (parsed.data.role === 'ADMIN' && !isSuperAdmin(actor)) {
+        const msg = 'Forbidden: Only the Super Admin can create Admin accounts.';
         throw new GuardBlockedError(
           msg,
           buildAuditLog({
@@ -242,8 +236,8 @@ router.post('/users', requireAuth, requirePermission('users.manage', 'Administra
             action: 'ACCESS_DENIED',
             module: 'Administration',
             recordType: 'User',
-            recordId: 'new_system_admin',
-            description: `Blocked unauthorized attempt to create System Admin account (${parsed.data.email}).`,
+            recordId: 'new_admin',
+            description: `Blocked unauthorized attempt to create Admin account (${parsed.data.email}).`,
             success: false,
             reason: msg,
             ipAddress: getClientIp(req),
@@ -251,11 +245,33 @@ router.post('/users', requireAuth, requirePermission('users.manage', 'Administra
         );
       }
 
+      if (parsed.data.permissions) {
+        try {
+          assertPermissionAssignmentAllowed(actor, parsed.data.permissions);
+        } catch (permErr) {
+          const msg = permErr instanceof Error ? permErr.message : 'Forbidden permission assignment';
+          throw new GuardBlockedError(
+            msg,
+            buildAuditLog({
+              user: actor,
+              action: 'ACCESS_DENIED',
+              module: 'Administration',
+              recordType: 'User',
+              recordId: 'new_user_permissions',
+              description: `Blocked unauthorized master-catalog permission grant during user creation (${parsed.data.email}).`,
+              success: false,
+              reason: msg,
+              ipAddress: getClientIp(req),
+            }),
+          );
+        }
+      }
+
       const existing = await tx.listUsers();
       const seq = nextSequenceFromCodes(existing.map((u) => u.userCode));
-      const validPermissions = (parsed.data.permissions ?? ROLE_DEFAULT_PERMISSIONS[parsed.data.role]).filter(
-        (p): p is PermissionKey => (ALL_PERMISSIONS as string[]).includes(p),
-      );
+      const validPermissions = parsed.data.permissions
+        ? normalizePermissions(parsed.data.permissions, parsed.data.role)
+        : getDefaultPermissionsForRole(parsed.data.role);
 
       const newUser = {
         id: `usr-${crypto.randomUUID().slice(0, 8)}`,
@@ -264,6 +280,7 @@ router.post('/users', requireAuth, requirePermission('users.manage', 'Administra
         email: parsed.data.email.toLowerCase(),
         phone: parsed.data.phone,
         role: parsed.data.role,
+        legacyRole: null,
         permissions: validPermissions,
         isMainAdmin: false,
         status: 'Active' as const,
@@ -298,102 +315,171 @@ router.post('/users', requireAuth, requirePermission('users.manage', 'Administra
   }
 });
 
-router.patch('/users/:id', requireAuth, requirePermission('users.manage', 'Administration'), async (req: AuthenticatedRequest, res) => {
-  const parsed = userUpdateSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid user update' });
-    return;
-  }
+router.patch(
+  '/users/:id',
+  requireAuth,
+  requireAnyPermission(['users.edit', 'users.deactivate', 'users.permissions.manage'], 'Administration'),
+  async (req: AuthenticatedRequest, res) => {
+    const parsed = userUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid user update' });
+      return;
+    }
 
-  const repo = getRepository();
-  const actor = req.authUser!;
+    const repo = getRepository();
+    const actor = req.authUser!;
 
-  try {
-    const updated = await repo.withTransaction(async (tx) => {
-      const target = await tx.findUserById(String(req.params.id));
-      if (!target) throw new Error('User account not found.');
-      const allUsers = await tx.listUsers();
+    try {
+      const updated = await repo.withTransaction(async (tx) => {
+        const target = await tx.findUserById(String(req.params.id));
+        if (!target) throw new Error('User account not found.');
+        const allUsers = await tx.listUsers();
 
-      const validPermissions = parsed.data.permissions
-        ? parsed.data.permissions.filter((p): p is PermissionKey =>
-            (ALL_PERMISSIONS as string[]).includes(p),
-          )
-        : undefined;
+        if (parsed.data.permissions !== undefined && !hasPermission(actor, 'users.permissions.manage')) {
+          const msg = 'Forbidden: Missing permission "users.permissions.manage".';
+          throw new GuardBlockedError(
+            msg,
+            buildAuditLog({
+              user: actor,
+              action: 'ACCESS_DENIED',
+              module: 'Administration',
+              recordType: 'User',
+              recordId: target.id,
+              description: `Blocked unauthorized permission update on ${target.name} (${target.role}).`,
+              success: false,
+              reason: msg,
+              ipAddress: getClientIp(req),
+            }),
+          );
+        }
 
-      try {
-        assertUserModificationAllowed({
-          actor,
-          target,
-          allUsers,
-          nextRole: parsed.data.role,
-          nextStatus: parsed.data.status,
-          nextPermissions: validPermissions,
-        });
-      } catch (guardErr) {
-        const reason = guardErr instanceof Error ? guardErr.message : 'Protected account';
-        throw new GuardBlockedError(
-          reason,
+        if (
+          parsed.data.status !== undefined &&
+          parsed.data.status !== target.status &&
+          !hasPermission(actor, 'users.deactivate')
+        ) {
+          const msg = 'Forbidden: Missing permission "users.deactivate".';
+          throw new GuardBlockedError(
+            msg,
+            buildAuditLog({
+              user: actor,
+              action: 'ACCESS_DENIED',
+              module: 'Administration',
+              recordType: 'User',
+              recordId: target.id,
+              description: `Blocked unauthorized status change on ${target.name} (${target.role}).`,
+              success: false,
+              reason: msg,
+              ipAddress: getClientIp(req),
+            }),
+          );
+        }
+
+        if (
+          (parsed.data.name !== undefined ||
+            parsed.data.phone !== undefined ||
+            parsed.data.role !== undefined) &&
+          !hasPermission(actor, 'users.edit')
+        ) {
+          const msg = 'Forbidden: Missing permission "users.edit".';
+          throw new GuardBlockedError(
+            msg,
+            buildAuditLog({
+              user: actor,
+              action: 'ACCESS_DENIED',
+              module: 'Administration',
+              recordType: 'User',
+              recordId: target.id,
+              description: `Blocked unauthorized user edit on ${target.name} (${target.role}).`,
+              success: false,
+              reason: msg,
+              ipAddress: getClientIp(req),
+            }),
+          );
+        }
+
+        const rawRequestedPermissions = parsed.data.permissions
+          ? parsed.data.permissions.filter((p): p is PermissionKey =>
+              (ALL_PERMISSIONS as string[]).includes(p),
+            )
+          : undefined;
+
+        try {
+          assertUserModificationAllowed({
+            actor,
+            target,
+            allUsers,
+            nextRole: parsed.data.role,
+            nextStatus: parsed.data.status,
+            nextPermissions: parsed.data.permissions,
+          });
+        } catch (guardErr) {
+          const reason = guardErr instanceof Error ? guardErr.message : 'Protected account';
+          throw new GuardBlockedError(
+            reason,
+            buildAuditLog({
+              user: actor,
+              action: 'MAIN_ADMIN_PROTECTION_BLOCKED',
+              module: 'Administration',
+              recordType: 'User',
+              recordId: target.id,
+              description: `Blocked unauthorized modification attempt on ${target.name} (${target.role}).`,
+              success: false,
+              reason,
+              ipAddress: getClientIp(req),
+            }),
+          );
+        }
+
+        const nextRole = parsed.data.role ?? toCanonicalRole(target.role);
+        const next = {
+          ...target,
+          name: parsed.data.name ?? target.name,
+          phone: parsed.data.phone ?? target.phone,
+          role: nextRole,
+          status: parsed.data.status ?? target.status,
+          permissions:
+            rawRequestedPermissions !== undefined
+              ? normalizePermissions(rawRequestedPermissions, nextRole)
+              : parsed.data.role && parsed.data.role !== target.role
+                ? getDefaultPermissionsForRole(nextRole)
+                : normalizePermissions(target.permissions, nextRole),
+        };
+
+        await tx.updateUser(next);
+        await tx.insertAuditLog(
           buildAuditLog({
             user: actor,
-            action: 'MAIN_ADMIN_PROTECTION_BLOCKED',
+            action: 'USER_UPDATE',
             module: 'Administration',
             recordType: 'User',
             recordId: target.id,
-            description: `Blocked unauthorized modification attempt on ${target.name} (${target.role}).`,
-            success: false,
-            reason,
+            description: `Updated user ${next.name} (${next.role}, status: ${next.status}).`,
+            previousValues: { role: target.role, status: target.status, permissionsCount: target.permissions.length },
+            newValues: { role: next.role, status: next.status, permissionsCount: next.permissions.length },
+            success: true,
             ipAddress: getClientIp(req),
           }),
         );
+        return sanitizeUser(next);
+      });
+
+      if (updated.status !== 'Active') {
+        await repo.revokeUserSessions(updated.id);
       }
 
-      const nextRole = parsed.data.role ?? target.role;
-      const next = {
-        ...target,
-        name: parsed.data.name ?? target.name,
-        phone: parsed.data.phone ?? target.phone,
-        role: nextRole,
-        status: parsed.data.status ?? target.status,
-        permissions:
-          validPermissions ??
-          (parsed.data.role && parsed.data.role !== target.role
-            ? [...ROLE_DEFAULT_PERMISSIONS[nextRole]]
-            : target.permissions),
-      };
-
-      await tx.updateUser(next);
-      await tx.insertAuditLog(
-        buildAuditLog({
-          user: actor,
-          action: 'USER_UPDATE',
-          module: 'Administration',
-          recordType: 'User',
-          recordId: target.id,
-          description: `Updated user ${next.name} (${next.role}, status: ${next.status}).`,
-          previousValues: { role: target.role, status: target.status, permissionsCount: target.permissions.length },
-          newValues: { role: next.role, status: next.status, permissionsCount: next.permissions.length },
-          success: true,
-          ipAddress: getClientIp(req),
-        }),
-      );
-      return sanitizeUser(next);
-    });
-
-    if (updated.status !== 'Active') {
-      await repo.revokeUserSessions(updated.id);
+      res.json({ user: updated });
+    } catch (err) {
+      if (err instanceof GuardBlockedError) {
+        await repo.appendAuditLog(err.auditEvent);
+      }
+      const msg = err instanceof Error ? err.message : 'Unable to update user.';
+      res.status(msg.startsWith('Forbidden') ? 403 : 400).json({ error: msg });
     }
+  },
+);
 
-    res.json({ user: updated });
-  } catch (err) {
-    if (err instanceof GuardBlockedError) {
-      await repo.appendAuditLog(err.auditEvent);
-    }
-    const msg = err instanceof Error ? err.message : 'Unable to update user.';
-    res.status(msg.startsWith('Forbidden') ? 403 : 400).json({ error: msg });
-  }
-});
-
-router.post('/users/:id/reset-password', requireAuth, requirePermission('users.manage', 'Administration'), async (req: AuthenticatedRequest, res) => {
+router.post('/users/:id/reset-password', requireAuth, requirePermission('users.edit', 'Administration'), async (req: AuthenticatedRequest, res) => {
   const parsed = resetPasswordSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid password' });
@@ -407,8 +493,8 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.m
     await repo.withTransaction(async (tx) => {
       const target = await tx.findUserById(String(req.params.id));
       if (!target) throw new Error('User not found.');
-      if (target.isMainAdmin && !actor.isMainAdmin) {
-        const msg = 'Forbidden: Only the Main Admin can reset the Main Admin password.';
+      if (isSuperAdmin(target) && !isSuperAdmin(actor)) {
+        const msg = 'Forbidden: Only the Super Admin can reset the Super Admin password.';
         throw new GuardBlockedError(
           msg,
           buildAuditLog({
@@ -418,6 +504,23 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.m
             recordType: 'User',
             recordId: target.id,
             description: `Blocked unauthorized password reset attempt on ${target.name} (${target.role}).`,
+            success: false,
+            reason: msg,
+            ipAddress: getClientIp(req),
+          }),
+        );
+      }
+      if (toCanonicalRole(target.role) === 'ADMIN' && !isSuperAdmin(actor)) {
+        const msg = 'Forbidden: Only the Super Admin may reset Admin account passwords.';
+        throw new GuardBlockedError(
+          msg,
+          buildAuditLog({
+            user: actor,
+            action: 'ACCESS_DENIED',
+            module: 'Administration',
+            recordType: 'User',
+            recordId: target.id,
+            description: `Blocked unauthorized Admin password reset attempt on ${target.name}.`,
             success: false,
             reason: msg,
             ipAddress: getClientIp(req),
@@ -449,7 +552,7 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.m
   }
 });
 
-router.delete('/users/:id', requireAuth, requirePermission('users.manage', 'Administration'), async (req: AuthenticatedRequest, res) => {
+router.delete('/users/:id', requireAuth, requirePermission('users.deactivate', 'Administration'), async (req: AuthenticatedRequest, res) => {
   const repo = getRepository();
   const actor = req.authUser!;
   try {

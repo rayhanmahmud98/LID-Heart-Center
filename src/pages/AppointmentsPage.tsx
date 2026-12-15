@@ -1,25 +1,40 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { CalendarClock, ChevronLeft, ChevronRight, Edit3, Plus, X } from 'lucide-react';
 import { addDays, addMonths, format, startOfMonth, startOfWeek, endOfMonth, endOfWeek, eachDayOfInterval } from 'date-fns';
 import { apiFetch } from '../lib/api.ts';
+import {
+  APPOINTMENT_TYPE_OPTIONS,
+  buildConsultationBookingPreview,
+  formatEnrollmentTargetLabel,
+  getAppointmentTypeMeta,
+} from '../lib/clinicUi.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { getDhakaDateIso } from '../shared/date.ts';
+import { formatBdt } from '../shared/money.ts';
 import type {
   Appointment,
   AppointmentStatus,
+  Cabin,
+  Doctor,
   EecpMachine,
   EecpTreatment,
   Patient,
+  ServiceEnrollment,
   StaffProfile,
 } from '../shared/types.ts';
+
+type AppointmentType = Appointment['appointmentType'];
 
 interface AppointmentsPayload {
   appointments: Appointment[];
   machines: EecpMachine[];
+  cabins: Cabin[];
   patients: Patient[];
   treatments: EecpTreatment[];
+  serviceEnrollments: ServiceEnrollment[];
   staff: StaffProfile[];
+  doctorsCatalog: Doctor[];
   operatingHours: {
     start: string;
     end: string;
@@ -39,7 +54,10 @@ const STATUS_ACTIONS: AppointmentStatus[] = [
 ];
 
 export function AppointmentsPage() {
-  const { can } = useAuth();
+  const { isSuperAdmin, can } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlType = searchParams.get('type') ?? 'ALL';
+
   const [data, setData] = useState<AppointmentsPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -49,21 +67,31 @@ export function AppointmentsPage() {
   const [viewMode, setViewMode] = useState<ViewMode>('daily');
   const [selectedDate, setSelectedDate] = useState(getDhakaDateIso());
   const [machineFilter, setMachineFilter] = useState('ALL');
+  const [typeFilter, setTypeFilter] = useState(urlType || 'ALL');
   const [showBookModal, setShowBookModal] = useState(false);
   const [editingAppointment, setEditingAppointment] = useState<Appointment | null>(null);
 
   const [bookForm, setBookForm] = useState({
     patientId: '',
     treatmentId: '',
+    serviceEnrollmentId: '',
+    sessionNumber: '',
     machineId: '',
+    cabinId: '',
     staffId: '',
-    doctorId: '',
+    doctorRecordId: '',
     appointmentDate: getDhakaDateIso(),
     startTime: '11:00',
     durationMinutes: '60',
-    appointmentType: 'EECP Session' as 'EECP Session' | 'Doctor Consultation' | 'Follow-up',
+    appointmentType: 'EECP Session' as AppointmentType,
+    feeWaived: false,
+    feeWaiverReason: '',
     notes: '',
   });
+
+  useEffect(() => {
+    setTypeFilter(urlType || 'ALL');
+  }, [urlType]);
 
   const load = async () => {
     setLoading(true);
@@ -82,25 +110,58 @@ export function AppointmentsPage() {
     void load();
   }, []);
 
+  const canWaiveFee = isSuperAdmin || can('payments.verify') || can('doctors.fees.manage');
+
+  const getDefaultTypeFromFilter = (): AppointmentType => {
+    if (
+      typeFilter === 'EECP Session' ||
+      typeFilter === 'Detox Session' ||
+      typeFilter === 'Doctor Consultation' ||
+      typeFilter === 'Diet Card Follow-up'
+    ) {
+      return typeFilter;
+    }
+    return 'EECP Session';
+  };
+
   const openBookModal = () => {
+    const initialType = getDefaultTypeFromFilter();
+    const meta = getAppointmentTypeMeta(initialType);
     const firstPatient = data?.patients[0];
     const firstTrt = data?.treatments.find((t) => t.patientId === firstPatient?.id);
+    const firstSvcEnr = (data?.serviceEnrollments ?? []).find(
+      (se) => se.patientId === firstPatient?.id && se.serviceType === meta.serviceType,
+    );
     const availMachine = data?.machines.find((m) => m.status !== 'Maintenance') ?? data?.machines[0];
+    const defaultCabin =
+      (data?.cabins ?? []).find((c) =>
+        meta.serviceType === 'DETOX'
+          ? c.cabinType === 'Detox'
+          : meta.serviceType === 'CONSULTATION'
+            ? c.cabinType === 'Consultation'
+            : c.cabinType === 'EECP',
+      ) ?? data?.cabins?.[0];
     const firstOperator = data?.staff.find((s) => s.designation.toLowerCase().includes('operator'));
-    const firstDoc = data?.staff.find((s) => s.designation.toLowerCase().includes('cardiologist'));
+    const firstDoc =
+      (data?.doctorsCatalog ?? []).find((d) => d.status === 'Active') ?? data?.doctorsCatalog?.[0];
 
     setEditingAppointment(null);
     setModalError('');
     setBookForm({
       patientId: firstPatient?.id ?? '',
-      treatmentId: firstTrt?.id ?? '',
-      machineId: availMachine?.id ?? '',
+      treatmentId: initialType === 'EECP Session' ? (firstTrt?.id ?? '') : '',
+      serviceEnrollmentId: firstSvcEnr?.id ?? '',
+      sessionNumber: '',
+      machineId: meta.requiresMachine ? (availMachine?.id ?? '') : '',
+      cabinId: defaultCabin?.id ?? '',
       staffId: firstOperator?.id ?? '',
-      doctorId: firstDoc?.id ?? '',
+      doctorRecordId: firstDoc?.id ?? '',
       appointmentDate: selectedDate,
       startTime: '11:00',
-      durationMinutes: String(data?.operatingHours.defaultDuration ?? 60),
-      appointmentType: 'EECP Session',
+      durationMinutes: String(meta.defaultDurationMinutes),
+      appointmentType: initialType,
+      feeWaived: false,
+      feeWaiverReason: '',
       notes: '',
     });
     setShowBookModal(true);
@@ -109,19 +170,24 @@ export function AppointmentsPage() {
   const openEditModal = (apt: Appointment) => {
     const [sh, sm] = apt.startTime.split(':').map(Number);
     const [eh, em] = apt.endTime.split(':').map(Number);
-    const diff = (eh * 60 + em) - (sh * 60 + sm);
+    const diff = eh * 60 + em - (sh * 60 + sm);
     setEditingAppointment(apt);
     setModalError('');
     setBookForm({
       patientId: apt.patientId,
       treatmentId: apt.treatmentId ?? '',
-      machineId: apt.machineId,
+      serviceEnrollmentId: apt.serviceEnrollmentId ?? '',
+      sessionNumber: apt.sessionNumber ? String(apt.sessionNumber) : '',
+      machineId: apt.machineId ?? '',
+      cabinId: apt.cabinId ?? '',
       staffId: apt.staffId ?? '',
-      doctorId: apt.doctorId ?? '',
+      doctorRecordId: apt.doctorRecordId ?? '',
       appointmentDate: apt.appointmentDate,
       startTime: apt.startTime,
       durationMinutes: String(diff > 0 ? diff : 60),
       appointmentType: apt.appointmentType,
+      feeWaived: Boolean(apt.feeWaived),
+      feeWaiverReason: apt.feeWaiverReason ?? '',
       notes: apt.notes,
     });
     setShowBookModal(true);
@@ -131,23 +197,37 @@ export function AppointmentsPage() {
     e.preventDefault();
     setModalError('');
     setFeedback('');
+    const meta = getAppointmentTypeMeta(bookForm.appointmentType);
     try {
+      const payload = {
+        patientId: bookForm.patientId,
+        appointmentType: bookForm.appointmentType,
+        serviceType: meta.serviceType,
+        treatmentId: bookForm.appointmentType === 'EECP Session' ? bookForm.treatmentId || null : null,
+        serviceEnrollmentId: bookForm.serviceEnrollmentId || null,
+        sessionNumber: bookForm.sessionNumber ? Number(bookForm.sessionNumber) : null,
+        machineId: meta.requiresMachine ? bookForm.machineId || null : null,
+        cabinId: bookForm.cabinId || null,
+        staffId: bookForm.staffId || null,
+        doctorRecordId: bookForm.doctorRecordId || null,
+        appointmentDate: bookForm.appointmentDate,
+        startTime: bookForm.startTime,
+        durationMinutes: Number(bookForm.durationMinutes),
+        feeWaived:
+          bookForm.appointmentType === 'Doctor Consultation' && canWaiveFee
+            ? bookForm.feeWaived
+            : false,
+        feeWaiverReason:
+          bookForm.appointmentType === 'Doctor Consultation' && canWaiveFee && bookForm.feeWaived
+            ? bookForm.feeWaiverReason
+            : '',
+        notes: bookForm.notes,
+      };
+
       if (editingAppointment) {
         const res = await apiFetch<{ appointment: Appointment }>(
           `/api/appointments/${editingAppointment.id}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({
-              appointmentDate: bookForm.appointmentDate,
-              startTime: bookForm.startTime,
-              durationMinutes: Number(bookForm.durationMinutes),
-              machineId: bookForm.machineId,
-              staffId: bookForm.staffId || null,
-              doctorId: bookForm.doctorId || null,
-              appointmentType: bookForm.appointmentType,
-              notes: bookForm.notes,
-            }),
-          },
+          { method: 'PATCH', body: JSON.stringify(payload) },
         );
         setShowBookModal(false);
         setEditingAppointment(null);
@@ -158,17 +238,11 @@ export function AppointmentsPage() {
       } else {
         const res = await apiFetch<{ appointment: Appointment }>('/api/appointments', {
           method: 'POST',
-          body: JSON.stringify({
-            ...bookForm,
-            treatmentId: bookForm.treatmentId || null,
-            staffId: bookForm.staffId || null,
-            doctorId: bookForm.doctorId || null,
-            durationMinutes: Number(bookForm.durationMinutes),
-          }),
+          body: JSON.stringify(payload),
         });
         setShowBookModal(false);
         setFeedback(
-          `Booked ${res.appointment.appointmentCode} for ${res.appointment.patientName} (${res.appointment.appointmentDate} ${res.appointment.startTime}–${res.appointment.endTime}).`,
+          `Booked ${res.appointment.appointmentCode} (${res.appointment.appointmentType}) for ${res.appointment.patientName}.`,
         );
         setSelectedDate(res.appointment.appointmentDate);
       }
@@ -203,13 +277,15 @@ export function AppointmentsPage() {
     return <div className="p-8 text-sm text-slate-500">Loading clinic appointment schedule...</div>;
   }
 
-  const allAppointments = (data?.appointments ?? []).filter(
-    (a) => machineFilter === 'ALL' || a.machineId === machineFilter,
-  );
+  const allAppointments = (data?.appointments ?? []).filter((a) => {
+    if (machineFilter !== 'ALL' && a.machineId !== machineFilter) return false;
+    if (typeFilter !== 'ALL' && a.appointmentType !== typeFilter) return false;
+    return true;
+  });
 
   const selectedDateObj = new Date(`${selectedDate}T00:00:00`);
   const weekDays = eachDayOfInterval({
-    start: startOfWeek(selectedDateObj, { weekStartsOn: 6 }), // Saturday start common in Bangladesh
+    start: startOfWeek(selectedDateObj, { weekStartsOn: 6 }),
     end: endOfWeek(selectedDateObj, { weekStartsOn: 6 }),
   });
   const monthDays = eachDayOfInterval({
@@ -221,9 +297,29 @@ export function AppointmentsPage() {
     .filter((a) => a.appointmentDate === selectedDate)
     .sort((a, b) => a.startTime.localeCompare(b.startTime));
 
-  const patientTreatments = (data?.treatments ?? []).filter(
-    (t) => t.patientId === bookForm.patientId,
+  const currentTypeMeta = getAppointmentTypeMeta(bookForm.appointmentType);
+  const patientTreatments = (data?.treatments ?? []).filter((t) => t.patientId === bookForm.patientId);
+  const patientServiceEnrollments = (data?.serviceEnrollments ?? []).filter(
+    (se) => se.patientId === bookForm.patientId && se.serviceType === currentTypeMeta.serviceType,
   );
+
+  const selectedPatient = (data?.patients ?? []).find((p) => p.id === bookForm.patientId) ?? null;
+  const selectedDoctor =
+    (data?.doctorsCatalog ?? []).find((d) => d.id === bookForm.doctorRecordId) ?? null;
+  const patientAppointments = (data?.appointments ?? []).filter(
+    (a) => a.patientId === bookForm.patientId && a.id !== editingAppointment?.id,
+  );
+  const consultationPreview =
+    bookForm.appointmentType === 'Doctor Consultation' && selectedPatient
+      ? buildConsultationBookingPreview({
+          appointmentType: bookForm.appointmentType,
+          appointmentDate: bookForm.appointmentDate,
+          patient: selectedPatient,
+          appointments: patientAppointments,
+          doctor: selectedDoctor,
+          feeWaived: bookForm.feeWaived,
+        })
+      : null;
 
   return (
     <div className="space-y-5">
@@ -295,6 +391,29 @@ export function AppointmentsPage() {
           </div>
 
           <select
+            value={typeFilter}
+            onChange={(e) => {
+              const next = e.target.value;
+              setTypeFilter(next);
+              if (next === 'ALL') {
+                setSearchParams({});
+              } else {
+                setSearchParams({ type: next });
+              }
+            }}
+            aria-label="Filter by appointment type"
+            className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-white font-medium"
+          >
+            <option value="ALL">All Appointment Types</option>
+            {APPOINTMENT_TYPE_OPTIONS.map((opt) => (
+              <option key={opt.type} value={opt.type}>
+                {opt.label}
+              </option>
+            ))}
+            <option value="Follow-up">Legacy Follow-up</option>
+          </select>
+
+          <select
             value={machineFilter}
             onChange={(e) => setMachineFilter(e.target.value)}
             aria-label="Filter by EECP machine"
@@ -311,10 +430,9 @@ export function AppointmentsPage() {
 
         <div className="flex items-center gap-3">
           <span className="text-xs text-slate-500 hidden sm:inline">
-            Clinic Hours: {data?.operatingHours.start}–{data?.operatingHours.end} ·{' '}
-            {data?.operatingHours.defaultDuration}m slot
+            Clinic Hours: {data?.operatingHours.start}–{data?.operatingHours.end}
           </span>
-          {can('appointments.manage') && (
+          {can('appointments.create') && (
             <button
               type="button"
               onClick={openBookModal}
@@ -333,7 +451,10 @@ export function AppointmentsPage() {
           <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
             <h2 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
               <CalendarClock className="w-4 h-4 text-[#DC2626]" aria-hidden="true" />
-              <span>Daily Schedule — {selectedDate} ({dailyList.length} appointments)</span>
+              <span>
+                Daily Schedule — {selectedDate} ({dailyList.length} appointments
+                {typeFilter !== 'ALL' ? ` · ${typeFilter}` : ''})
+              </span>
             </h2>
           </div>
 
@@ -344,11 +465,11 @@ export function AppointmentsPage() {
                   <th className="py-2.5 px-4 font-semibold">Code</th>
                   <th className="py-2.5 px-4 font-semibold">Time Slot</th>
                   <th className="py-2.5 px-4 font-semibold">Patient</th>
-                  <th className="py-2.5 px-4 font-semibold">Type</th>
-                  <th className="py-2.5 px-4 font-semibold">Machine / Bed</th>
-                  <th className="py-2.5 px-4 font-semibold">Assigned Staff</th>
+                  <th className="py-2.5 px-4 font-semibold">Type &amp; Fee Policy</th>
+                  <th className="py-2.5 px-4 font-semibold">Machine / Cabin</th>
+                  <th className="py-2.5 px-4 font-semibold">Doctor / Staff</th>
                   <th className="py-2.5 px-4 font-semibold">Status</th>
-                  {can('appointments.manage') && (
+                  {can('appointments.edit') && (
                     <th className="py-2.5 px-4 font-semibold text-right">Action</th>
                   )}
                 </tr>
@@ -371,13 +492,29 @@ export function AppointmentsPage() {
                       </Link>
                       <div className="text-[11px] text-slate-500 font-mono">{apt.patientCode}</div>
                     </td>
-                    <td className="py-3 px-4 text-slate-700">{apt.appointmentType}</td>
-                    <td className="py-3 px-4 text-slate-700">{apt.machineName}</td>
+                    <td className="py-3 px-4">
+                      <div className="font-medium text-slate-800">{apt.appointmentType}</div>
+                      {apt.appointmentType === 'Doctor Consultation' && (
+                        <div className="text-[11px] text-slate-500">
+                          {apt.feeWaived
+                            ? 'Waived (৳0)'
+                            : (apt.consultationFeePaisa ?? 0) > 0
+                              ? `${formatBdt(apt.consultationFeePaisa ?? 0)} (${apt.feePolicyApplied ?? 'Renewal Fee'})`
+                              : apt.feePolicyApplied ?? 'Free First Month'}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-slate-700">
+                      {apt.machineName || (apt.cabinNumber ? `Cabin ${apt.cabinNumber}` : 'Clinic Room')}
+                      {apt.machineName && apt.cabinNumber ? (
+                        <div className="text-[11px] text-slate-500">Cabin {apt.cabinNumber}</div>
+                      ) : null}
+                    </td>
                     <td className="py-3 px-4 text-slate-600">
-                      {apt.staffName ?? apt.doctorName ?? 'Unassigned'}
+                      {apt.doctorName ?? apt.staffName ?? 'Unassigned'}
                     </td>
                     <td className="py-3 px-4">
-                      {can('appointments.manage') ? (
+                      {can('appointments.edit') || can('appointments.cancel') ? (
                         <select
                           aria-label={`Status for ${apt.appointmentCode}`}
                           value={apt.status}
@@ -386,17 +523,21 @@ export function AppointmentsPage() {
                           }
                           className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white font-medium"
                         >
-                          {STATUS_ACTIONS.map((st) => (
-                            <option key={st} value={st}>
-                              {st}
-                            </option>
-                          ))}
+                          {STATUS_ACTIONS.map((st) => {
+                            const isCancel = st === 'Cancelled' || st === 'No Show';
+                            const allowed = isCancel ? can('appointments.cancel') : can('appointments.edit');
+                            return (
+                              <option key={st} value={st} disabled={!allowed && st !== apt.status}>
+                                {st}
+                              </option>
+                            );
+                          })}
                         </select>
                       ) : (
                         <span className="font-semibold text-slate-700">{apt.status}</span>
                       )}
                     </td>
-                    {can('appointments.manage') && (
+                    {can('appointments.edit') && (
                       <td className="py-3 px-4 text-right">
                         <button
                           type="button"
@@ -412,7 +553,7 @@ export function AppointmentsPage() {
                 ))}
                 {dailyList.length === 0 && (
                   <tr>
-                    <td colSpan={can('appointments.manage') ? 8 : 7} className="py-10 text-center text-slate-500">
+                    <td colSpan={can('appointments.edit') ? 8 : 7} className="py-10 text-center text-slate-500">
                       No appointments scheduled for {selectedDate}.
                     </td>
                   </tr>
@@ -457,7 +598,7 @@ export function AppointmentsPage() {
                         {a.startTime}–{a.endTime}
                       </div>
                       <div className="font-semibold text-slate-800 truncate">{a.patientName}</div>
-                      <div className="text-slate-500 truncate">{a.machineName}</div>
+                      <div className="text-slate-500 truncate">{a.appointmentType}</div>
                       <div className="text-[10px] font-semibold text-[#DC2626] mt-0.5">{a.status}</div>
                     </div>
                   ))}
@@ -517,7 +658,7 @@ export function AppointmentsPage() {
         </section>
       )}
 
-      {/* Book Appointment Modal */}
+      {/* Book / Reschedule Appointment Modal */}
       {showBookModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-lg w-full border border-slate-200 shadow-xl overflow-hidden max-h-[92vh] overflow-y-auto">
@@ -554,7 +695,15 @@ export function AppointmentsPage() {
                   onChange={(e) => {
                     const pid = e.target.value;
                     const trt = data?.treatments.find((t) => t.patientId === pid);
-                    setBookForm((f) => ({ ...f, patientId: pid, treatmentId: trt?.id ?? '' }));
+                    const se = (data?.serviceEnrollments ?? []).find(
+                      (x) => x.patientId === pid && x.serviceType === currentTypeMeta.serviceType,
+                    );
+                    setBookForm((f) => ({
+                      ...f,
+                      patientId: pid,
+                      treatmentId: trt?.id ?? '',
+                      serviceEnrollmentId: se?.id ?? '',
+                    }));
                   }}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
                 >
@@ -567,41 +716,130 @@ export function AppointmentsPage() {
                 </select>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Appointment Type *</label>
                   <select
                     value={bookForm.appointmentType}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextType = e.target.value as AppointmentType;
+                      const nextMeta = getAppointmentTypeMeta(nextType);
+                      const availMachine = data?.machines.find((m) => m.status !== 'Maintenance') ?? data?.machines[0];
+                      const nextSe = (data?.serviceEnrollments ?? []).find(
+                        (se) => se.patientId === bookForm.patientId && se.serviceType === nextMeta.serviceType,
+                      );
                       setBookForm((f) => ({
                         ...f,
-                        appointmentType: e.target.value as 'EECP Session' | 'Doctor Consultation' | 'Follow-up',
-                      }))
-                    }
+                        appointmentType: nextType,
+                        durationMinutes: String(nextMeta.defaultDurationMinutes),
+                        machineId: nextMeta.requiresMachine ? (f.machineId || availMachine?.id || '') : '',
+                        serviceEnrollmentId: nextSe?.id ?? '',
+                        feeWaived: false,
+                        feeWaiverReason: '',
+                      }));
+                    }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                   >
-                    <option value="EECP Session">EECP Session</option>
-                    <option value="Doctor Consultation">Doctor Consultation</option>
-                    <option value="Follow-up">Follow-up</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Linked EECP Package</label>
-                  <select
-                    disabled={Boolean(editingAppointment)}
-                    value={bookForm.treatmentId}
-                    onChange={(e) => setBookForm((f) => ({ ...f, treatmentId: e.target.value }))}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
-                  >
-                    <option value="">None / Consultation</option>
-                    {patientTreatments.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.treatmentCode} ({t.completedSessionsCount}/35)
+                    {APPOINTMENT_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt.type} value={opt.type}>
+                        {opt.label}
                       </option>
                     ))}
                   </select>
                 </div>
+
+                {bookForm.appointmentType === 'EECP Session' ? (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Linked EECP Package</label>
+                    <select
+                      disabled={Boolean(editingAppointment)}
+                      value={bookForm.treatmentId}
+                      onChange={(e) => setBookForm((f) => ({ ...f, treatmentId: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
+                    >
+                      <option value="">None / Unlinked</option>
+                      {patientTreatments.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.treatmentCode} ({t.completedSessionsCount}/{t.totalSessionsTarget ?? 36})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : bookForm.appointmentType === 'Detox Session' || bookForm.appointmentType === 'Diet Card Follow-up' ? (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Linked Service Enrollment</label>
+                    <select
+                      disabled={Boolean(editingAppointment)}
+                      value={bookForm.serviceEnrollmentId}
+                      onChange={(e) => setBookForm((f) => ({ ...f, serviceEnrollmentId: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
+                    >
+                      <option value="">None / Walk-in</option>
+                      {patientServiceEnrollments.map((se) => (
+                        <option key={se.id} value={se.id}>
+                          {formatEnrollmentTargetLabel(se)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Consulting Doctor *</label>
+                    <select
+                      required
+                      value={bookForm.doctorRecordId}
+                      onChange={(e) => setBookForm((f) => ({ ...f, doctorRecordId: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="">Select doctor...</option>
+                      {(data?.doctorsCatalog ?? []).filter((d) => d.status === 'Active').map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} (Renewal {formatBdt(d.renewalFeePaisa)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
+
+              {consultationPreview && (
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">{consultationPreview.headline}</span>
+                    <span className="font-mono font-bold text-[#DC2626] tabular-nums">
+                      {formatBdt(consultationPreview.payablePaisa)}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-600">{consultationPreview.detail}</div>
+                  {canWaiveFee && consultationPreview.entitlement.consultationFeePaisa > 0 && (
+                    <div className="pt-2 border-t border-slate-200 space-y-2">
+                      <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={bookForm.feeWaived}
+                          onChange={(e) =>
+                            setBookForm((f) => ({ ...f, feeWaived: e.target.checked }))
+                          }
+                        />
+                        <span>Authorize Renewal Fee Waiver (৳0)</span>
+                      </label>
+                      {bookForm.feeWaived && (
+                        <input
+                          type="text"
+                          required
+                          minLength={5}
+                          value={bookForm.feeWaiverReason}
+                          onChange={(e) =>
+                            setBookForm((f) => ({ ...f, feeWaiverReason: e.target.value }))
+                          }
+                          placeholder="Audit reason for waiving consultation renewal fee..."
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white"
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-3 gap-3">
                 <div>
@@ -632,8 +870,8 @@ export function AppointmentsPage() {
                     type="number"
                     required
                     min={15}
-                    max={180}
-                    step={15}
+                    max={240}
+                    step={5}
                     value={bookForm.durationMinutes}
                     onChange={(e) =>
                       setBookForm((f) => ({ ...f, durationMinutes: e.target.value }))
@@ -643,25 +881,46 @@ export function AppointmentsPage() {
                 </div>
               </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">EECP Machine / Bed *</label>
-                <select
-                  required
-                  value={bookForm.machineId}
-                  onChange={(e) => setBookForm((f) => ({ ...f, machineId: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                >
-                  {(data?.machines ?? []).map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.code} — {m.name} ({m.status})
-                    </option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {currentTypeMeta.requiresMachine && (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">EECP Machine / Bed *</label>
+                    <select
+                      required
+                      value={bookForm.machineId}
+                      onChange={(e) => setBookForm((f) => ({ ...f, machineId: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="">Select machine...</option>
+                      {(data?.machines ?? []).map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.code} — {m.name} ({m.status})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className={currentTypeMeta.requiresMachine ? '' : 'sm:col-span-2'}>
+                  <label className="block font-semibold text-slate-700 mb-1">Clinic Cabin / Room</label>
+                  <select
+                    value={bookForm.cabinId}
+                    onChange={(e) => setBookForm((f) => ({ ...f, cabinId: e.target.value }))}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">Any Available Room</option>
+                    {(data?.cabins ?? []).filter((c) => c.status !== 'Inactive').map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.cabinNumber} — {c.cabinName} ({c.cabinType})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Assigned Operator</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Assigned Operator / Nurse</label>
                   <select
                     value={bookForm.staffId}
                     onChange={(e) => setBookForm((f) => ({ ...f, staffId: e.target.value }))}
@@ -675,23 +934,23 @@ export function AppointmentsPage() {
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Assigned Doctor</label>
-                  <select
-                    value={bookForm.doctorId}
-                    onChange={(e) => setBookForm((f) => ({ ...f, doctorId: e.target.value }))}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                  >
-                    <option value="">Unassigned</option>
-                    {(data?.staff ?? [])
-                      .filter((s) => s.designation.toLowerCase().includes('cardiologist'))
-                      .map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
+                {bookForm.appointmentType !== 'Doctor Consultation' && (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Supervising Doctor</label>
+                    <select
+                      value={bookForm.doctorRecordId}
+                      onChange={(e) => setBookForm((f) => ({ ...f, doctorRecordId: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="">Unassigned</option>
+                      {(data?.doctorsCatalog ?? []).filter((d) => d.status === 'Active').map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
                         </option>
                       ))}
-                  </select>
-                </div>
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div>

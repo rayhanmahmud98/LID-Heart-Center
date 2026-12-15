@@ -1,49 +1,103 @@
 import { useState, type ReactNode } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
   Activity,
   BarChart3,
   Building2,
   CalendarClock,
+  ClipboardList,
+  Cpu,
   CreditCard,
+  DoorOpen,
   FileText,
+  FolderCog,
+  HeartPulse,
   LayoutDashboard,
   LogOut,
   Menu,
   Receipt,
   Settings,
   ShieldCheck,
+  Stethoscope,
   UserCog,
   Users,
   UsersRound,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
+import { isNavHrefActive } from '../lib/clinicUi.ts';
 import { ClinicLogo } from './ClinicLogo.tsx';
-import { ROLE_LABELS } from '../shared/rbac.ts';
+import { ROLE_LABELS, toCanonicalRole } from '../shared/rbac.ts';
 import type { PermissionKey } from '../shared/types.ts';
 
 interface NavItem {
   to: string;
   label: string;
   permission?: PermissionKey;
+  anyPermissions?: PermissionKey[];
+  superAdminOnly?: boolean;
   icon: typeof LayoutDashboard;
 }
 
 const NAV_GROUPS: Array<{ heading: string; items: NavItem[] }> = [
   {
-    heading: 'Clinical & CRM',
+    heading: 'Overview',
     items: [
       { to: '/', label: 'Dashboard', permission: 'dashboard.view', icon: LayoutDashboard },
-      { to: '/seminars', label: 'Seminars & Leads', permission: 'seminars.view', icon: UsersRound },
-      { to: '/patients', label: 'Patients', permission: 'patients.view', icon: Users },
-      { to: '/eecp', label: 'EECP Treatments', permission: 'eecp.view', icon: Activity },
-      { to: '/appointments', label: 'Appointments', permission: 'appointments.view', icon: CalendarClock },
+      { to: '/patients', label: 'Patients & 360°', permission: 'patients.view', icon: Users },
     ],
   },
   {
-    heading: 'Finance & Accounts',
+    heading: 'Clinical Services',
     items: [
+      { to: '/eecp', label: 'EECP Therapy', permission: 'eecp.view', icon: Activity },
+      { to: '/detox', label: 'Detox Medicine', permission: 'detox.view', icon: HeartPulse },
+      { to: '/diet-cards', label: 'Diet Card', permission: 'diet.view', icon: ClipboardList },
+    ],
+  },
+  {
+    heading: 'Appointments',
+    items: [
+      { to: '/appointments', label: 'All Appointments', permission: 'appointments.view', icon: CalendarClock },
+      { to: '/appointments?type=EECP+Session', label: 'EECP Scheduling', permission: 'appointments.view', icon: CalendarClock },
+      { to: '/appointments?type=Detox+Session', label: 'Detox Scheduling', permission: 'appointments.view', icon: CalendarClock },
+      { to: '/appointments?type=Doctor+Consultation', label: 'Doctor Consultations', permission: 'appointments.view', icon: Stethoscope },
+      { to: '/appointments?type=Diet+Card+Follow-up', label: 'Diet Follow-ups', permission: 'appointments.view', icon: ClipboardList },
+    ],
+  },
+  {
+    heading: 'Doctors & Resources',
+    items: [
+      { to: '/doctors', label: 'Doctors Directory', permission: 'doctors.view', icon: Stethoscope },
+      {
+        to: '/doctors/fees',
+        label: 'Consultation Fees',
+        permission: 'doctors.fees.manage',
+        superAdminOnly: true,
+        icon: Wallet,
+      },
+      {
+        to: '/eecp/machines',
+        label: 'EECP Machines',
+        permission: 'eecp.manage_machines',
+        superAdminOnly: true,
+        icon: Cpu,
+      },
+      { to: '/cabins', label: 'Cabins & Suites', permission: 'cabins.view', icon: DoorOpen },
+      {
+        to: '/expense-categories',
+        label: 'Expense Categories',
+        permission: 'expenses.categories.manage',
+        superAdminOnly: true,
+        icon: FolderCog,
+      },
+    ],
+  },
+  {
+    heading: 'CRM & Finance',
+    items: [
+      { to: '/seminars', label: 'Seminars & Leads', permission: 'seminars.view', icon: UsersRound },
       { to: '/payments', label: 'Payments & Receipts', permission: 'payments.view', icon: CreditCard },
       { to: '/providers', label: 'Bank & MFS Providers', permission: 'providers.view', icon: Building2 },
       { to: '/expenses', label: 'Expenses & Vouchers', permission: 'expenses.view', icon: Receipt },
@@ -54,9 +108,14 @@ const NAV_GROUPS: Array<{ heading: string; items: NavItem[] }> = [
     heading: 'Governance & System',
     items: [
       { to: '/staff', label: 'Staff Directory', permission: 'staff.view', icon: UserCog },
-      { to: '/admin', label: 'Admin & Hierarchy', permission: 'users.manage', icon: ShieldCheck },
+      { to: '/admin', label: 'Users & Permissions', permission: 'users.view', icon: ShieldCheck },
       { to: '/audit-logs', label: 'Audit Logs', permission: 'audit.view', icon: FileText },
-      { to: '/settings', label: 'Settings & Backup', permission: 'settings.manage', icon: Settings },
+      {
+        to: '/settings',
+        label: 'Settings & Backup',
+        anyPermissions: ['settings.manage', 'backup.manage', 'demo.reset'],
+        icon: Settings,
+      },
     ],
   },
 ];
@@ -65,20 +124,27 @@ const ROUTE_TITLES: Record<string, string> = {
   '/': 'Clinic Operations Dashboard',
   '/seminars': 'Seminar & Lead CRM',
   '/patients': 'Patient Management',
-  '/eecp': 'EECP 35-Session Treatment Management',
-  '/appointments': 'Appointment & Machine Scheduling',
+  '/eecp': 'EECP Therapy Management (36-Session Protocol)',
+  '/eecp/machines': 'EECP Machines & Suite Management',
+  '/detox': 'Detox Medicine Program (20–25 Sessions)',
+  '/diet-cards': 'Patient Diet Cards & Daily Progress',
+  '/appointments': 'Clinic Appointments & Resource Scheduling',
+  '/doctors': 'Doctors Directory & Schedules',
+  '/doctors/fees': 'Doctor Consultation & Renewal Fees',
+  '/cabins': 'Clinic Cabins & Therapy Suites',
+  '/expense-categories': 'Dynamic Expense Categories',
   '/payments': 'Payments, Installments & Refunds',
   '/providers': 'Dynamic Bank & MFS Providers',
   '/expenses': 'Expense & Voucher Management',
   '/staff': 'Staff Directory & Payroll',
-  '/admin': 'Administration & Hierarchy',
+  '/admin': 'Users, Roles & Granular Permissions',
   '/audit-logs': 'Append-Only Audit Logs',
   '/reports': 'Operational Cash-Basis Reports',
   '/settings': 'Clinic Settings & Database Backup',
 };
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { user, storageStatus, logout, can } = useAuth();
+  const { user, isSuperAdmin, storageStatus, logout, can, canAny } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();
 
@@ -89,8 +155,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const navContent = (
     <div className="flex flex-col h-full bg-white border-r border-slate-200">
-      <div className="h-16 px-4 flex items-center justify-between border-b border-slate-200 shrink-0">
-        <ClinicLogo />
+      <div className="h-20 px-3.5 flex items-center justify-between border-b border-slate-200 shrink-0">
+        <ClinicLogo variant="sidebar" />
         <button
           type="button"
           onClick={() => setMobileOpen(false)}
@@ -104,7 +170,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       <nav aria-label="Primary Clinic Navigation" className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
         {NAV_GROUPS.map((group) => {
           const visibleItems = group.items.filter(
-            (item) => !item.permission || can(item.permission),
+            (item) =>
+              (!item.superAdminOnly || isSuperAdmin) &&
+              (!item.permission || can(item.permission)) &&
+              (!item.anyPermissions || canAny(item.anyPermissions)),
           );
           if (visibleItems.length === 0) return null;
           return (
@@ -115,23 +184,21 @@ export function AppShell({ children }: { children: ReactNode }) {
               <div className="space-y-0.5">
                 {visibleItems.map((item) => {
                   const Icon = item.icon;
+                  const active = isNavHrefActive(location.pathname, location.search, item.to);
                   return (
-                    <NavLink
+                    <Link
                       key={item.to}
                       to={item.to}
-                      end={item.to === '/'}
                       onClick={() => setMobileOpen(false)}
-                      className={({ isActive }) =>
-                        `flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
-                          isActive
-                            ? 'bg-red-50 text-[#DC2626]'
-                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                        }`
-                      }
+                      className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-red-50 text-[#DC2626]'
+                          : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                      }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span className="truncate">{item.label}</span>
-                    </NavLink>
+                    </Link>
                   );
                 })}
               </div>
@@ -144,7 +211,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="px-2 py-1.5">
           <div className="text-xs font-semibold text-slate-900 truncate">{user?.name}</div>
           <div className="text-[11px] text-slate-500 truncate">
-            {user ? ROLE_LABELS[user.role] : ''}
+            {user ? ROLE_LABELS[toCanonicalRole(user.role)] : ''}
           </div>
         </div>
         <button
@@ -204,8 +271,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="hidden md:flex items-center gap-2 text-xs text-slate-600">
               <span className="font-medium text-slate-900">{user?.name}</span>
               <span aria-hidden="true">·</span>
-              <span>{user ? ROLE_LABELS[user.role] : ''}</span>
+              <span>{user ? ROLE_LABELS[toCanonicalRole(user.role)] : ''}</span>
             </div>
+            <ClinicLogo variant="header" />
           </div>
         </header>
 
