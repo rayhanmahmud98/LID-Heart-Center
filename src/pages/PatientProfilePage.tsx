@@ -36,20 +36,20 @@ import type {
 
 interface EnrichedEnrollment extends ServiceEnrollment {
   assignedDoctorName?: string | null;
-  netChargePaisa: number;
-  verifiedPaymentsPaisa: number;
-  pendingPaymentsPaisa: number;
-  verifiedRefundsPaisa: number;
-  remainingBalancePaisa: number;
+  netChargePaisa: number | null;
+  verifiedPaymentsPaisa: number | null;
+  pendingPaymentsPaisa: number | null;
+  verifiedRefundsPaisa: number | null;
+  remainingBalancePaisa: number | null;
   paymentDeadlineStatus: PaymentDeadlineStatus;
 }
 
 interface EnrichedConsultation extends Appointment {
-  netChargePaisa: number;
-  verifiedPaymentsPaisa: number;
-  pendingPaymentsPaisa: number;
-  verifiedRefundsPaisa: number;
-  remainingBalancePaisa: number;
+  netChargePaisa: number | null;
+  verifiedPaymentsPaisa: number | null;
+  pendingPaymentsPaisa: number | null;
+  verifiedRefundsPaisa: number | null;
+  remainingBalancePaisa: number | null;
 }
 
 interface ProfilePayload {
@@ -77,7 +77,7 @@ interface ProfilePayload {
     pendingPaymentsTotalPaisa: number;
     verifiedRefundsTotalPaisa: number;
     remainingBalancePaisa: number;
-  };
+  } | null;
   activityHistory: AuditLog[];
 }
 
@@ -250,6 +250,8 @@ export function PatientProfilePage() {
   }
 
   const { patient, financialSummary } = data;
+  const showFinancials = can('payments.view') && financialSummary !== null;
+  const showAudit = can('audit.view');
   const serviceEnrollments = data.serviceEnrollments ?? [];
   const detoxEnrollments = data.detoxEnrollments ?? [];
   const detoxSessions = data.detoxSessions ?? [];
@@ -339,43 +341,45 @@ export function PatientProfilePage() {
           )}
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-right">
-          <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200">
-            <div className="text-[11px] text-slate-500">Net Services &amp; Fees</div>
-            <div className="font-mono font-bold text-sm tabular-nums text-slate-900">
-              {formatBdt(
-                financialSummary.netPackageTotalPaisa +
-                  (financialSummary.consultationFeesTotalPaisa ?? 0),
+        {showFinancials && financialSummary && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-right">
+            <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200">
+              <div className="text-[11px] text-slate-500">Net Services &amp; Fees</div>
+              <div className="font-mono font-bold text-sm tabular-nums text-slate-900">
+                {formatBdt(
+                  financialSummary.netPackageTotalPaisa +
+                    (financialSummary.consultationFeesTotalPaisa ?? 0),
+                )}
+              </div>
+              {(financialSummary.consultationFeesTotalPaisa ?? 0) > 0 && (
+                <div className="text-[10px] text-slate-500 font-mono">
+                  +{formatBdt(financialSummary.consultationFeesTotalPaisa ?? 0)} Consult
+                </div>
               )}
             </div>
-            {(financialSummary.consultationFeesTotalPaisa ?? 0) > 0 && (
-              <div className="text-[10px] text-slate-500 font-mono">
-                +{formatBdt(financialSummary.consultationFeesTotalPaisa ?? 0)} Consult
+            <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200">
+              <div className="text-[11px] text-slate-500">Verified Paid</div>
+              <div className="font-mono font-bold text-sm tabular-nums text-emerald-700">
+                {formatBdt(financialSummary.verifiedPaymentsTotalPaisa)}
               </div>
-            )}
-          </div>
-          <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200">
-            <div className="text-[11px] text-slate-500">Verified Paid</div>
-            <div className="font-mono font-bold text-sm tabular-nums text-emerald-700">
-              {formatBdt(financialSummary.verifiedPaymentsTotalPaisa)}
+            </div>
+            <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200">
+              <div className="text-[11px] text-slate-500">Verified Refunds</div>
+              <div className="font-mono font-bold text-sm tabular-nums text-amber-700">
+                {formatBdt(financialSummary.verifiedRefundsTotalPaisa)}
+              </div>
+            </div>
+            <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200">
+              <div className="text-[11px] text-slate-500">Remaining Due</div>
+              <div className="font-mono font-bold text-sm tabular-nums text-[#DC2626]">
+                {formatBdt(financialSummary.remainingBalancePaisa)}
+              </div>
             </div>
           </div>
-          <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200">
-            <div className="text-[11px] text-slate-500">Verified Refunds</div>
-            <div className="font-mono font-bold text-sm tabular-nums text-amber-700">
-              {formatBdt(financialSummary.verifiedRefundsTotalPaisa)}
-            </div>
-          </div>
-          <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200">
-            <div className="text-[11px] text-slate-500">Remaining Due</div>
-            <div className="font-mono font-bold text-sm tabular-nums text-[#DC2626]">
-              {formatBdt(financialSummary.remainingBalancePaisa)}
-            </div>
-          </div>
-        </div>
+        )}
       </div>
 
-      {/* 7-Tab Patient 360 Navigation */}
+      {/* Patient 360 Navigation */}
       <div className="flex flex-wrap gap-1 p-1 bg-slate-200/70 rounded-lg w-fit no-print">
         {(
           [
@@ -384,8 +388,8 @@ export function PatientProfilePage() {
             ['detox', `Detox (${detoxEnrollments.length})`],
             ['diet', `Diet Cards (${dietCards.length})`],
             ['consultations', `Consultations & Appts (${data.appointments.length})`],
-            ['financials', `Financials (${data.payments.length})`],
-            ['activity', `Activity (${data.activityHistory.length})`],
+            ...(showFinancials ? ([['financials', `Financials (${data.payments.length})`]] as const) : []),
+            ...(showAudit ? ([['activity', `Activity (${data.activityHistory.length})`]] as const) : []),
           ] as const
         ).map(([key, label]) => (
           <button
@@ -503,7 +507,7 @@ export function PatientProfilePage() {
                         Started {t.startDate} · Protocol v{t.protocolVersion ?? 2} ({progress.target}-session) · Doctor:{' '}
                         {t.assignedDoctorName ?? 'Unassigned'}
                       </span>
-                      {linkedEnrollment && (
+                      {showFinancials && linkedEnrollment && (
                         <div className="text-[11px] text-slate-500 mt-1">
                           Payment Deadline: <strong className="font-mono">{linkedEnrollment.paymentDeadlineStatus.deadlineDate}</strong>
                           {linkedEnrollment.paymentDeadlineStatus.isOverdue && (
@@ -784,9 +788,13 @@ export function PatientProfilePage() {
                       <th className="py-2.5 px-3">Date</th>
                       <th className="py-2.5 px-3">Doctor</th>
                       <th className="py-2.5 px-3">Policy</th>
-                      <th className="py-2.5 px-3 text-right">Fee</th>
-                      <th className="py-2.5 px-3 text-right">Paid</th>
-                      <th className="py-2.5 px-3 text-right">Due</th>
+                      {showFinancials && (
+                        <>
+                          <th className="py-2.5 px-3 text-right">Fee</th>
+                          <th className="py-2.5 px-3 text-right">Paid</th>
+                          <th className="py-2.5 px-3 text-right">Due</th>
+                        </>
+                      )}
                       <th className="py-2.5 px-3">Status</th>
                     </tr>
                   </thead>
@@ -801,15 +809,19 @@ export function PatientProfilePage() {
                         <td className="py-2.5 px-3">
                           {c.feeWaived ? 'Fee Waived' : c.feePolicyApplied ?? 'Not Applicable'}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                          {formatBdt(c.consultationFeePaisa ?? 0)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
-                          {formatBdt(c.verifiedPaymentsPaisa)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#DC2626]">
-                          {formatBdt(c.remainingBalancePaisa)}
-                        </td>
+                        {showFinancials && (
+                          <>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                              {c.consultationFeePaisa !== null ? formatBdt(c.consultationFeePaisa ?? 0) : '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
+                              {c.verifiedPaymentsPaisa !== null ? formatBdt(c.verifiedPaymentsPaisa) : '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#DC2626]">
+                              {c.remainingBalancePaisa !== null ? formatBdt(c.remainingBalancePaisa) : '—'}
+                            </td>
+                          </>
+                        )}
                         <td className="py-2.5 px-3 font-medium">{c.status}</td>
                       </tr>
                     ))}
@@ -857,7 +869,7 @@ export function PatientProfilePage() {
         </div>
       )}
 
-      {tab === 'financials' && (
+      {tab === 'financials' && showFinancials && (
         <div className="space-y-4">
           {/* Service Enrollments & 45-Day Payment Deadlines */}
           {serviceEnrollments.length > 0 && (
@@ -894,7 +906,7 @@ export function PatientProfilePage() {
                         <div className="text-right font-mono tabular-nums">
                           <div className="font-bold text-slate-900">{formatBdt(se.netPackagePaisa)}</div>
                           <div className="text-[11px] text-[#DC2626]">
-                            Due: {formatBdt(se.remainingBalancePaisa)}
+                            Due: {formatBdt(se.remainingBalancePaisa ?? 0)}
                           </div>
                         </div>
                       </div>
@@ -926,7 +938,7 @@ export function PatientProfilePage() {
                           </div>
                         </div>
 
-                        {canExtendDeadline && se.remainingBalancePaisa > 0 && (
+                        {canExtendDeadline && (se.remainingBalancePaisa ?? 0) > 0 && (
                           <button
                             type="button"
                             onClick={() => openExtendModal(se)}
@@ -1076,7 +1088,7 @@ export function PatientProfilePage() {
             </div>
             <p className="text-slate-600">
               Current deadline: <strong className="font-mono">{extendTarget.paymentDeadlineStatus.deadlineDate}</strong> ·
-              Remaining due: <strong className="font-mono">{formatBdt(extendTarget.remainingBalancePaisa)}</strong>
+              Remaining due: <strong className="font-mono">{formatBdt(extendTarget.remainingBalancePaisa ?? 0)}</strong>
             </p>
             <form onSubmit={handleExtendDeadline} className="space-y-3">
               {modalError && (

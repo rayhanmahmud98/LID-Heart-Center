@@ -678,6 +678,7 @@ router.patch('/logs/:logId', requireAuth, async (req: AuthenticatedRequest, res)
 
       const updated: DietDailyLog = {
         ...existing,
+        logDate: nextLogDate,
         adherenceStatus: nextAdherence,
         mealsSummary: nextMealsSummary,
         weightKgTenths: nextWeightKgTenths,
@@ -696,13 +697,15 @@ router.patch('/logs/:logId', requireAuth, async (req: AuthenticatedRequest, res)
           recordType: 'DietDailyLog',
           recordId: existing.id,
           description: isReviewUpdate
-            ? `Clinician reviewed diet log ${existing.logDate}.`
-            : `Updated daily diet log ${existing.logDate}.`,
+            ? `Clinician reviewed diet log ${updated.logDate}.`
+            : `Updated daily diet log ${updated.logDate}.`,
           previousValues: {
+            logDate: existing.logDate,
             adherenceStatus: existing.adherenceStatus,
             weightKgTenths: existing.weightKgTenths,
           },
           newValues: {
+            logDate: updated.logDate,
             adherenceStatus: updated.adherenceStatus,
             weightKgTenths: updated.weightKgTenths,
           },

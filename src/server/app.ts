@@ -19,6 +19,7 @@ import expenseCategoriesRoutes from './routes/expenseCategories.ts';
 import serviceEnrollmentsRoutes from './routes/serviceEnrollments.ts';
 import detoxRoutes from './routes/detox.ts';
 import dietCardsRoutes from './routes/dietCards.ts';
+import { csrfProtect } from './middleware/auth.ts';
 import { getRepository } from './store/index.ts';
 
 export function createApiApp(options?: { disableRateLimit?: boolean }) {
@@ -35,6 +36,7 @@ export function createApiApp(options?: { disableRateLimit?: boolean }) {
   });
 
   app.use(express.json({ limit: '2mb' }));
+  app.use('/api', csrfProtect);
 
   const authLimiter = rateLimit({
     windowMs: 60 * 1000,

@@ -1,12 +1,29 @@
-// Auth token is kept strictly in JS memory (never localStorage or sessionStorage).
-let memoryToken: string | null = null;
+// Session credentials are stored strictly in server-issued HttpOnly cookies (never JS memory/localStorage/sessionStorage).
+let memoryCsrfToken: string | null = null;
 
-export function setAuthToken(token: string | null): void {
-  memoryToken = token;
+function readCookie(name: string): string | null {
+  if (typeof document === 'undefined' || !document.cookie) return null;
+  for (const part of document.cookie.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(eq + 1).trim());
+      } catch {
+        return part.slice(eq + 1).trim();
+      }
+    }
+  }
+  return null;
 }
 
-export function getAuthToken(): string | null {
-  return memoryToken;
+export function setCsrfToken(token: string | null): void {
+  memoryCsrfToken = token;
+}
+
+export function getCsrfToken(): string | null {
+  return memoryCsrfToken || readCookie('lid_csrf');
 }
 
 export class ApiError extends Error {
@@ -19,14 +36,20 @@ export class ApiError extends Error {
 
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  if (memoryToken) {
-    headers.set('Authorization', `Bearer ${memoryToken}`);
+  const method = (init.method ?? 'GET').toUpperCase();
+  headers.set('X-Requested-With', 'XMLHttpRequest');
+
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    const csrf = getCsrfToken();
+    if (csrf) {
+      headers.set('X-CSRF-Token', csrf);
+    }
   }
   if (init.body && typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(path, { ...init, headers });
+  const res = await fetch(path, { ...init, headers, credentials: 'include' });
   const text = await res.text();
   let parsed: unknown = null;
   try {
@@ -36,6 +59,9 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   }
 
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+      memoryCsrfToken = null;
+    }
     const errMsg =
       parsed && typeof parsed === 'object' && 'error' in parsed
         ? String((parsed as { error: unknown }).error)

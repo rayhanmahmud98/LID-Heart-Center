@@ -19,8 +19,8 @@ interface EnrichedPatient extends Patient {
   activeTreatment: EecpTreatment | null;
   activeServices?: ServiceType[];
   serviceEnrollmentsCount?: number;
-  verifiedPaidPaisa: number;
-  remainingBalancePaisa: number;
+  verifiedPaidPaisa: number | null;
+  remainingBalancePaisa: number | null;
 }
 
 interface PatientsPayload {
@@ -225,8 +225,12 @@ export function PatientsPage() {
                   <th className="py-2.5 px-3 font-semibold">Area / Thana</th>
                   <th className="py-2.5 px-3 font-semibold">Assigned Doctor</th>
                   <th className="py-2.5 px-3 font-semibold">Active Services &amp; EECP</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Verified Paid</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Remaining Due</th>
+                  {can('payments.view') && (
+                    <>
+                      <th className="py-2.5 px-3 font-semibold text-right">Verified Paid</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Remaining Due</th>
+                    </>
+                  )}
                   <th className="py-2.5 px-3 font-semibold">Status</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Actions</th>
                 </tr>
@@ -271,12 +275,16 @@ export function PatientsPage() {
                             : ''}
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
-                      {formatBdt(p.verifiedPaidPaisa)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
-                      {formatBdt(p.remainingBalancePaisa)}
-                    </td>
+                    {can('payments.view') && (
+                      <>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
+                          {p.verifiedPaidPaisa !== null ? formatBdt(p.verifiedPaidPaisa) : '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
+                          {p.remainingBalancePaisa !== null ? formatBdt(p.remainingBalancePaisa) : '—'}
+                        </td>
+                      </>
+                    )}
                     <td className="py-2.5 px-3 font-medium">
                       <span
                         className={

@@ -703,6 +703,8 @@ export class MemoryPreviewRepository implements IClinicRepository {
         throw new Error('Demo reset is disabled in production mode.');
       }
       this.data = buildDemoDataset();
+      const activeIds = new Set(this.data.users.filter((u) => u.status === 'Active').map((u) => u.id));
+      this.sessions = this.sessions.filter((s) => activeIds.has(s.userId));
       this.backupSnapshots.clear();
       if (this.data.backups.length > 0) {
         this.backupSnapshots.set(this.data.backups[0].id, clone(this.data));
@@ -747,6 +749,8 @@ export class MemoryPreviewRepository implements IClinicRepository {
       }
       const existingBackups = clone(this.data.backups);
       this.data = upcastBackupSnapshot(stored);
+      const activeIds = new Set(this.data.users.filter((u) => u.status === 'Active').map((u) => u.id));
+      this.sessions = this.sessions.filter((s) => activeIds.has(s.userId));
       this.data.backups = existingBackups.map((b) =>
         b.id === backupId ? { ...b, status: 'Restored' } : b,
       );

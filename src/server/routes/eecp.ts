@@ -471,6 +471,9 @@ router.patch('/sessions/:id', requireAuth, requirePermission('eecp.record_sessio
       });
 
       const machine = parsed.data.machineId ? await tx.findMachineById(parsed.data.machineId) : null;
+      if (parsed.data.machineId && !machine) {
+        throw new Error('Selected EECP machine not found.');
+      }
       if (
         machine &&
         machine.id !== existing.machineId &&
@@ -495,6 +498,9 @@ router.patch('/sessions/:id', requireAuth, requirePermission('eecp.record_sessio
       }
 
       const operator = parsed.data.operatorId ? await tx.findStaffById(parsed.data.operatorId) : null;
+      if (parsed.data.operatorId && !operator) {
+        throw new Error('Selected operator staff profile not found.');
+      }
       const docRecord = parsed.data.doctorId
         ? ((await tx.findDoctorById(parsed.data.doctorId)) ??
           (await tx.findDoctorByLegacyStaffId(parsed.data.doctorId)))
@@ -504,6 +510,9 @@ router.patch('/sessions/:id', requireAuth, requirePermission('eecp.record_sessio
             docRecord?.legacyStaffId ?? docRecord?.staffProfileId ?? parsed.data.doctorId,
           )
         : null;
+      if (parsed.data.doctorId && !docRecord && !doctor) {
+        throw new Error('Selected doctor not found.');
+      }
       const now = new Date().toISOString();
 
       const updatedSession = {
@@ -592,7 +601,12 @@ router.patch('/sessions/:id', requireAuth, requirePermission('eecp.record_sessio
     res.json(result);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to update session.';
-    res.status(msg.startsWith('Forbidden') ? 403 : 409).json({ error: msg });
+    const status = msg.startsWith('Forbidden')
+      ? 403
+      : msg.startsWith('Selected ')
+        ? 400
+        : 409;
+    res.status(status).json({ error: msg });
   }
 });
 

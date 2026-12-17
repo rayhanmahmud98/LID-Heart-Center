@@ -392,8 +392,12 @@ router.post(
         }
 
         const settings = await tx.getSettings();
-        const doctor = parsed.data.assignedDoctorId
-          ? await tx.findStaffById(parsed.data.assignedDoctorId)
+        const reqDocId = parsed.data.assignedDoctorId ?? null;
+        const docRecord = reqDocId
+          ? ((await tx.findDoctorById(reqDocId)) ?? (await tx.findDoctorByLegacyStaffId(reqDocId)))
+          : null;
+        const staffDoctor = reqDocId
+          ? await tx.findStaffById(docRecord?.legacyStaffId ?? docRecord?.staffProfileId ?? reqDocId)
           : null;
         const today = getDhakaTodayIso(0);
         const now = new Date().toISOString();
@@ -420,8 +424,10 @@ router.post(
           registrationDate: today,
           registrationSource: 'Seminar',
           referralSource: `Seminar (${reg.registrationCode})`,
-          assignedDoctorId: doctor?.id ?? null,
-          assignedDoctorName: doctor?.name ?? null,
+          assignedDoctorId: staffDoctor?.id ?? docRecord?.legacyStaffId ?? null,
+          assignedDoctorRecordId: docRecord?.id ?? null,
+          assignedDoctorName: docRecord?.name ?? staffDoctor?.name ?? null,
+          firstConsultationDate: null,
           medicalHistory: parsed.data.medicalHistory ?? reg.reportedHeartCondition,
           existingConditions: reg.reportedHeartCondition,
           currentMedications: '',

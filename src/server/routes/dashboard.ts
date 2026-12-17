@@ -1,18 +1,23 @@
 import { Router } from 'express';
 import { getDhakaTodayIso } from '../seed/demoData.ts';
-import { requireAuth, requirePermission } from '../middleware/auth.ts';
+import { requireAuth, requirePermission, type AuthenticatedRequest } from '../middleware/auth.ts';
 import { getRepository } from '../store/index.ts';
 import {
   calculateNetOperatingCashPaisa,
   calculateRemainingBalancePaisa,
 } from '../../shared/money.ts';
+import { hasPermission } from '../../shared/rbac.ts';
 import { evaluatePaymentDeadline } from '../../shared/serviceRules.ts';
 
 const router = Router();
 
-router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), async (_req, res) => {
+router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), async (req: AuthenticatedRequest, res) => {
   try {
     const repo = getRepository();
+    const actor = req.authUser!;
+    const canViewPayments = hasPermission(actor, 'payments.view');
+    const canViewExpenses = hasPermission(actor, 'expenses.view');
+    const canViewSeminars = hasPermission(actor, 'seminars.view');
     const today = getDhakaTodayIso(0);
     const currentMonth = today.slice(0, 7);
 
@@ -275,13 +280,31 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
         if (bucket) bucket.expensesBdt += Math.round(e.amountPaisa / 100);
       }
 
-      // Treatment progress distribution
+      // Treatment progress distribution (mutually exclusive across 36-session and legacy 35-session packages)
+      const isTrtDone = (t: (typeof treatments)[number]) =>
+        t.status === 'Completed' || t.completedSessionsCount >= (t.totalSessionsTarget || 36);
       const progressDistribution = [
-        { stage: '0/35 Planned', count: treatments.filter((t) => t.completedSessionsCount === 0).length },
-        { stage: '1–10 Sessions', count: treatments.filter((t) => t.completedSessionsCount >= 1 && t.completedSessionsCount <= 10).length },
-        { stage: '11–20 Sessions', count: treatments.filter((t) => t.completedSessionsCount >= 11 && t.completedSessionsCount <= 20).length },
-        { stage: '21–34 Sessions', count: treatments.filter((t) => t.completedSessionsCount >= 21 && t.completedSessionsCount <= 34).length },
-        { stage: 'Completed', count: treatments.filter((t) => t.status === 'Completed' || t.completedSessionsCount >= t.totalSessionsTarget).length },
+        {
+          stage: '0 Planned',
+          count: treatments.filter((t) => !isTrtDone(t) && t.completedSessionsCount === 0).length,
+        },
+        {
+          stage: '1–10 Sessions',
+          count: treatments.filter(
+            (t) => !isTrtDone(t) && t.completedSessionsCount >= 1 && t.completedSessionsCount <= 10,
+          ).length,
+        },
+        {
+          stage: '11–20 Sessions',
+          count: treatments.filter(
+            (t) => !isTrtDone(t) && t.completedSessionsCount >= 11 && t.completedSessionsCount <= 20,
+          ).length,
+        },
+        {
+          stage: '21–35 Sessions',
+          count: treatments.filter((t) => !isTrtDone(t) && t.completedSessionsCount >= 21).length,
+        },
+        { stage: 'Completed', count: treatments.filter(isTrtDone).length },
       ];
 
       // Seminar lead pipeline breakdown
@@ -309,6 +332,11 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
 
       return {
         today,
+        access: {
+          canViewPayments,
+          canViewExpenses,
+          canViewSeminars,
+        },
         kpis: {
           totalPatients,
           activePatients,
@@ -316,19 +344,20 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
           todaysAppointments: todaysAppointmentsList.length,
           todaysEecpSessions: todaysSessions.length,
           todaysDetoxSessions: todaysDetoxSessions.length,
-          todaysVerifiedCollectionsPaisa,
-          monthlyVerifiedCollectionsPaisa,
-          monthlyPackageSalesPaisa,
-          pendingDuesPaisa,
-          monthlyExpensesPaisa,
-          netOperatingCashPaisa,
-          seminarRegistrations: seminarRegistrationsCount,
-          convertedLeads: convertedLeadsCount,
-          seminarConversionRate,
+          todaysVerifiedCollectionsPaisa: canViewPayments ? todaysVerifiedCollectionsPaisa : null,
+          monthlyVerifiedCollectionsPaisa: canViewPayments ? monthlyVerifiedCollectionsPaisa : null,
+          monthlyPackageSalesPaisa: canViewPayments ? monthlyPackageSalesPaisa : null,
+          pendingDuesPaisa: canViewPayments ? pendingDuesPaisa : null,
+          monthlyExpensesPaisa: canViewExpenses ? monthlyExpensesPaisa : null,
+          netOperatingCashPaisa:
+            canViewPayments && canViewExpenses ? netOperatingCashPaisa : null,
+          seminarRegistrations: canViewSeminars ? seminarRegistrationsCount : null,
+          convertedLeads: canViewSeminars ? convertedLeadsCount : null,
+          seminarConversionRate: canViewSeminars ? seminarConversionRate : null,
           serviceEnrollmentsByType,
           activeDetoxCount: serviceEnrollments.filter((se) => se.serviceType === 'DETOX' && se.status === 'Active').length,
           activeDietCardsCount: dietCards.filter((dc) => dc.status === 'Active').length,
-          consultationRevenuePaisa,
+          consultationRevenuePaisa: canViewPayments ? consultationRevenuePaisa : null,
           freeConsultationsCount,
           paidConsultationsCount,
         },
@@ -336,20 +365,27 @@ router.get('/', requireAuth, requirePermission('dashboard.view', 'Dashboard'), a
           todaysSchedule: todaysAppointmentsList,
           upcomingAppointments: upcomingAppointmentsList,
           recentPatients: patients.slice(0, 5),
-          recentSeminarLeads: registrations.slice(0, 5),
-          followUpReminders,
-          pendingVerificationPayments: pendingVerificationPayments.slice(0, 6),
-          overdueInstallments,
-          overduePaymentDeadlines: overduePaymentDeadlines.slice(0, 8),
+          recentSeminarLeads: canViewSeminars ? registrations.slice(0, 5) : [],
+          followUpReminders: canViewSeminars ? followUpReminders : [],
+          pendingVerificationPayments: canViewPayments ? pendingVerificationPayments.slice(0, 6) : [],
+          overdueInstallments: canViewPayments ? overdueInstallments : [],
+          overduePaymentDeadlines: canViewPayments ? overduePaymentDeadlines.slice(0, 8) : [],
           dietCardsDueReview,
-          recentPayments: payments.slice(0, 6),
-          recentExpenses: expenses.slice(0, 5),
+          recentPayments: canViewPayments ? payments.slice(0, 6) : [],
+          recentExpenses: canViewExpenses ? expenses.slice(0, 5) : [],
           machines,
         },
         charts: {
-          revenueVsExpense: Array.from(dateBuckets.values()),
+          revenueVsExpense:
+            canViewPayments || canViewExpenses
+              ? Array.from(dateBuckets.values()).map((b) => ({
+                  date: b.date,
+                  collectionsBdt: canViewPayments ? b.collectionsBdt : 0,
+                  expensesBdt: canViewExpenses ? b.expensesBdt : 0,
+                }))
+              : [],
           treatmentProgress: progressDistribution,
-          leadPipeline,
+          leadPipeline: canViewSeminars ? leadPipeline : [],
           registrationTrend,
         },
       };

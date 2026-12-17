@@ -2114,7 +2114,7 @@ export class PostgresRepository implements IClinicRepository {
       },
       updateSession: async (ses) => {
         await client.query(
-          `UPDATE eecp_sessions SET session_number=$2, session_date=$3, start_time=$4, end_time=$5, machine_id=$6, pre_bp=$7, post_bp=$8, pre_pulse=$9, post_pulse=$10, ds_ratio=$11, operator_id=$12, doctor_id=$13, notes=$14, status=$15, updated_at=NOW() WHERE id=$1`,
+          `UPDATE eecp_sessions SET session_number=$2, session_date=$3, start_time=$4, end_time=$5, machine_id=$6, pre_bp=$7, post_bp=$8, pre_pulse=$9, post_pulse=$10, ds_ratio=$11, operator_id=$12, doctor_id=$13, notes=$14, status=$15, protocol_version=$16, expected_duration_minutes=$17, doctor_record_id=$18, updated_at=NOW() WHERE id=$1`,
           [
             ses.id,
             ses.sessionNumber,
@@ -2131,6 +2131,9 @@ export class PostgresRepository implements IClinicRepository {
             ses.doctorId,
             ses.notes,
             ses.status,
+            ses.protocolVersion ?? 2,
+            ses.expectedDurationMinutes ?? null,
+            ses.doctorRecordId ?? null,
           ],
         );
       },
@@ -2333,7 +2336,7 @@ export class PostgresRepository implements IClinicRepository {
       },
       updateDietCard: async (card) => {
         await client.query(
-          `UPDATE diet_cards SET assigned_doctor_id=$2, title=$3, review_date=$4, end_date=$5, meal_plan=$6::jsonb, dietary_restrictions=$7, clinical_goals=$8, status=$9, notes=$10, updated_at=NOW() WHERE id=$1`,
+          `UPDATE diet_cards SET assigned_doctor_id=$2, title=$3, review_date=$4, end_date=$5, meal_plan=$6::jsonb, dietary_restrictions=$7, clinical_goals=$8, status=$9, notes=$10, start_date=$11, updated_at=NOW() WHERE id=$1`,
           [
             card.id,
             card.assignedDoctorId,
@@ -2345,6 +2348,7 @@ export class PostgresRepository implements IClinicRepository {
             card.clinicalGoals,
             card.status,
             card.notes,
+            card.startDate,
           ],
         );
       },
@@ -2422,7 +2426,7 @@ export class PostgresRepository implements IClinicRepository {
       },
       updateDietDailyLog: async (log) => {
         await client.query(
-          `UPDATE diet_daily_logs SET adherence_status=$2, meals_summary=$3::jsonb, weight_kg_tenths=$4, bp_reading=$5, symptoms_notes=$6, notes=$7, updated_at=NOW() WHERE id=$1`,
+          `UPDATE diet_daily_logs SET adherence_status=$2, meals_summary=$3::jsonb, weight_kg_tenths=$4, bp_reading=$5, symptoms_notes=$6, notes=$7, log_date=$8, updated_at=NOW() WHERE id=$1`,
           [
             log.id,
             log.adherenceStatus,
@@ -2431,6 +2435,7 @@ export class PostgresRepository implements IClinicRepository {
             log.bpReading,
             log.symptomsNotes,
             log.notes,
+            log.logDate,
           ],
         );
       },
@@ -3211,7 +3216,9 @@ export class PostgresRepository implements IClinicRepository {
       },
 
       listBackups: async () => {
-        const { rows } = await client.query('SELECT * FROM backups ORDER BY created_at DESC');
+        const { rows } = await client.query(
+          'SELECT id, backup_code, created_at, created_by_id, created_by_name, environment_mode, scope, record_counts, checksum_sha256, status, notes FROM backups ORDER BY created_at DESC',
+        );
         return rows.map((r) => ({
           id: r.id,
           backupCode: r.backup_code,
@@ -3227,7 +3234,10 @@ export class PostgresRepository implements IClinicRepository {
         }));
       },
       findBackupById: async (id) => {
-        const { rows } = await client.query('SELECT * FROM backups WHERE id=$1', [id]);
+        const { rows } = await client.query(
+          'SELECT id, backup_code, created_at, created_by_id, created_by_name, environment_mode, scope, record_counts, checksum_sha256, status, notes FROM backups WHERE id=$1',
+          [id],
+        );
         if (!rows[0]) return null;
         const r = rows[0];
         return {
@@ -3414,8 +3424,7 @@ export class PostgresRepository implements IClinicRepository {
 
       const snapshot = upcastBackupSnapshot(rawSnapshot);
 
-      // Clear mutable domain tables in FK-safe order (preserving immutable audit_logs and backups)
-      await client.query('DELETE FROM user_sessions');
+      // Clear mutable domain tables in FK-safe order (preserving immutable audit_logs, backups, and active super-admin session)
       await client.query('DELETE FROM diet_daily_logs');
       await client.query('DELETE FROM diet_cards');
       await client.query('DELETE FROM detox_sessions');
@@ -3489,6 +3498,7 @@ export class PostgresRepository implements IClinicRepository {
         includeBackups: false,
       });
 
+      await client.query("DELETE FROM user_sessions WHERE user_id IN (SELECT id FROM users WHERE status <> 'Active')");
       await client.query("UPDATE backups SET status = 'Restored' WHERE id = $1", [backupId]);
       await client.query('COMMIT');
     } catch (err) {

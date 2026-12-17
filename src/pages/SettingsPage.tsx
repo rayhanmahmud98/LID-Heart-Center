@@ -191,7 +191,7 @@ export function SettingsPage() {
             </p>
             {!isPg && (
               <p className="text-xs text-slate-700">
-                To connect persistent PostgreSQL, provide <code className="font-mono bg-white/80 px-1 rounded">DATABASE_URL</code> (or <code className="font-mono bg-white/80 px-1 rounded">PGHOST</code>, <code className="font-mono bg-white/80 px-1 rounded">PGDATABASE</code>, <code className="font-mono bg-white/80 px-1 rounded">PGUSER</code>, <code className="font-mono bg-white/80 px-1 rounded">PGPASSWORD</code>), and apply <code className="font-mono bg-white/80 px-1 rounded">src/db/migrations/0001_initial_schema.sql</code>.
+                To connect persistent PostgreSQL, provide <code className="font-mono bg-white/80 px-1 rounded">DATABASE_URL</code> (or <code className="font-mono bg-white/80 px-1 rounded">PGHOST</code>, <code className="font-mono bg-white/80 px-1 rounded">PGDATABASE</code>, <code className="font-mono bg-white/80 px-1 rounded">PGUSER</code>, <code className="font-mono bg-white/80 px-1 rounded">PGPASSWORD</code>), and apply <code className="font-mono bg-white/80 px-1 rounded">src/db/migrations/0001_initial_schema.sql</code> followed by <code className="font-mono bg-white/80 px-1 rounded">src/db/migrations/0002_service_expansion.sql</code>.
               </p>
             )}
           </div>
@@ -249,7 +249,7 @@ export function SettingsPage() {
               <input type="number" min={15} max={180} required disabled={!can('settings.manage')} value={form.appointmentDurationMinutes} onChange={(e) => setForm((f) => ({ ...f, appointmentDurationMinutes: e.target.value }))} className="w-full px-2.5 py-2 border border-slate-300 rounded-lg font-mono disabled:bg-slate-50" />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Default 35-Pkg (BDT)</label>
+              <label className="block font-semibold text-slate-700 mb-1">Default EECP Pkg (BDT)</label>
               <input type="number" min={0} required disabled={!can('settings.manage')} value={form.defaultPackageFeeBdt} onChange={(e) => setForm((f) => ({ ...f, defaultPackageFeeBdt: e.target.value }))} className="w-full px-2.5 py-2 border border-slate-300 rounded-lg font-mono disabled:bg-slate-50" />
             </div>
             <div>

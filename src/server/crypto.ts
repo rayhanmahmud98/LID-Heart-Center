@@ -29,6 +29,11 @@ export function hashSessionToken(token: string): string {
   return crypto.createHmac('sha256', secret).update(token).digest('hex');
 }
 
+export function computeCsrfToken(tokenHash: string): string {
+  const secret = getSessionSecret();
+  return crypto.createHmac('sha256', secret).update(`csrf:${tokenHash}`).digest('hex');
+}
+
 let cachedEphemeralSecret: string | null = null;
 let warnedMissingSecret = false;
 export function getSessionSecret(): string {

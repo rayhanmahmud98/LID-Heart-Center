@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
   Activity,
@@ -12,6 +12,7 @@ import {
   FileText,
   FolderCog,
   HeartPulse,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -144,9 +145,36 @@ const ROUTE_TITLES: Record<string, string> = {
 };
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { user, isSuperAdmin, storageStatus, logout, can, canAny } = useAuth();
+  const { user, isSuperAdmin, storageStatus, changePassword, logout, can, canAny } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [showPwModal, setShowPwModal] = useState(false);
+  const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [pwError, setPwError] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
   const location = useLocation();
+
+  const handlePasswordChange = async (e: FormEvent) => {
+    e.preventDefault();
+    setPwError('');
+    if (pwForm.newPassword.length < 8) {
+      setPwError('New password must be at least 8 characters.');
+      return;
+    }
+    if (pwForm.newPassword !== pwForm.confirmPassword) {
+      setPwError('New password and confirmation do not match.');
+      return;
+    }
+    setPwBusy(true);
+    try {
+      await changePassword(pwForm.currentPassword, pwForm.newPassword);
+      setShowPwModal(false);
+      setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    } catch (err) {
+      setPwError(err instanceof Error ? err.message : 'Unable to update password.');
+    } finally {
+      setPwBusy(false);
+    }
+  };
 
   const currentTitle =
     location.pathname.startsWith('/patients/')
@@ -214,14 +242,28 @@ export function AppShell({ children }: { children: ReactNode }) {
             {user ? ROLE_LABELS[toCanonicalRole(user.role)] : ''}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => void logout()}
-          className="mt-2 w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors"
-        >
-          <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Sign Out</span>
-        </button>
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setPwError('');
+              setShowPwModal(true);
+            }}
+            className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors"
+            title="Change account password"
+          >
+            <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Password</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors"
+          >
+            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Sign Out</span>
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -292,6 +334,82 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">{children}</main>
       </div>
+
+      {showPwModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 no-print">
+          <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-xl p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-slate-900">Change Account Password</h3>
+              <button
+                type="button"
+                aria-label="Close password modal"
+                onClick={() => setShowPwModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-slate-600">
+              Updating your password revokes all active sessions for security and signs you back in cleanly.
+            </p>
+            <form onSubmit={handlePasswordChange} className="space-y-3">
+              {pwError && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg">
+                  {pwError}
+                </div>
+              )}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Current Password</label>
+                <input
+                  type="password"
+                  required
+                  value={pwForm.currentPassword}
+                  onChange={(e) => setPwForm((f) => ({ ...f, currentPassword: e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">New Password (min 8 chars)</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={pwForm.newPassword}
+                  onChange={(e) => setPwForm((f) => ({ ...f, newPassword: e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Confirm New Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={pwForm.confirmPassword}
+                  onChange={(e) => setPwForm((f) => ({ ...f, confirmPassword: e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowPwModal(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-lg"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={pwBusy}
+                  className="px-4 py-2 bg-[#DC2626] text-white rounded-lg font-semibold disabled:opacity-60"
+                >
+                  {pwBusy ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

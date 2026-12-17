@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { apiFetch, getAuthToken, setAuthToken } from '../lib/api.ts';
+import { apiFetch, setCsrfToken } from '../lib/api.ts';
 import {
   hasAllPermissions,
   hasAnyPermission,
@@ -45,6 +45,7 @@ interface AuthContextValue {
   login: (email: string, password: string) => Promise<void>;
   demoLogin: (userId: string) => Promise<void>;
   claimMainAdmin: (password: string) => Promise<void>;
+  changePassword: (currentPassword: string | undefined, newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshBootstrap: () => Promise<void>;
   can: (permission: PermissionKey) => boolean;
@@ -71,17 +72,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (async () => {
       try {
         await refreshBootstrap();
-        if (getAuthToken()) {
-          const me = await apiFetch<{ user: UserRecord; storageStatus: StorageStatusInfo }>(
-            '/api/auth/me',
-          );
-          if (active) {
-            setUser(me.user);
-            setStorageStatus(me.storageStatus);
-          }
+        const sessionRes = await apiFetch<{
+          authenticated: boolean;
+          user: UserRecord | null;
+          storageStatus: StorageStatusInfo;
+          csrfToken: string | null;
+        }>('/api/auth/session');
+        if (active) {
+          setCsrfToken(sessionRes.csrfToken ?? null);
+          setUser(sessionRes.authenticated ? sessionRes.user : null);
+          setStorageStatus(sessionRes.storageStatus);
         }
       } catch {
-        setAuthToken(null);
+        setCsrfToken(null);
         if (active) setUser(null);
       } finally {
         if (active) setLoading(false);
@@ -94,11 +97,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (email: string, password: string) => {
-      const res = await apiFetch<{ token: string; user: UserRecord }>('/api/auth/login', {
+      const res = await apiFetch<{ user: UserRecord; csrfToken?: string }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
       });
-      setAuthToken(res.token);
+      setCsrfToken(res.csrfToken ?? null);
       setUser(res.user);
       await refreshBootstrap();
     },
@@ -107,11 +110,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const demoLogin = useCallback(
     async (userId: string) => {
-      const res = await apiFetch<{ token: string; user: UserRecord }>('/api/auth/demo-login', {
+      const res = await apiFetch<{ user: UserRecord; csrfToken?: string }>('/api/auth/demo-login', {
         method: 'POST',
         body: JSON.stringify({ userId }),
       });
-      setAuthToken(res.token);
+      setCsrfToken(res.csrfToken ?? null);
       setUser(res.user);
       await refreshBootstrap();
     },
@@ -120,29 +123,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const claimMainAdmin = useCallback(
     async (password: string) => {
-      const res = await apiFetch<{ token: string; user: UserRecord }>(
+      const res = await apiFetch<{ user: UserRecord; csrfToken?: string }>(
         '/api/auth/claim-main-admin',
         {
           method: 'POST',
           body: JSON.stringify({ password }),
         },
       );
-      setAuthToken(res.token);
+      setCsrfToken(res.csrfToken ?? null);
       setUser(res.user);
       await refreshBootstrap();
     },
     [refreshBootstrap],
   );
 
+  const changePassword = useCallback(
+    async (currentPassword: string | undefined, newPassword: string) => {
+      await apiFetch('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      // Server revokes all active sessions and clears cookies on password change.
+      setCsrfToken(null);
+      setUser(null);
+    },
+    [],
+  );
+
   const logout = useCallback(async () => {
     try {
-      if (getAuthToken()) {
-        await apiFetch('/api/auth/logout', { method: 'POST' });
-      }
+      await apiFetch('/api/auth/logout', { method: 'POST' });
     } catch {
-      // Ignore logout network failure
+      // Ignore logout failure (e.g. already expired)
     } finally {
-      setAuthToken(null);
+      setCsrfToken(null);
       setUser(null);
     }
   }, []);
@@ -186,6 +200,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         login,
         demoLogin,
         claimMainAdmin,
+        changePassword,
         logout,
         refreshBootstrap,
         can,

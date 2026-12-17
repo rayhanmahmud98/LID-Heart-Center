@@ -39,8 +39,9 @@ function matchesEnrollmentPayment(
   return false;
 }
 
-router.get('/', requireAuth, requirePermission('patients.view', 'Patients'), async (req, res) => {
+router.get('/', requireAuth, requirePermission('patients.view', 'Patients'), async (req: AuthenticatedRequest, res) => {
   try {
+    const canViewPayments = hasPermission(req.authUser!, 'payments.view');
     const search = String(req.query.q ?? '').trim().toLowerCase();
     const statusFilter = String(req.query.status ?? '').trim();
     const repo = getRepository();
@@ -123,8 +124,8 @@ router.get('/', requireAuth, requirePermission('patients.view', 'Patients'), asy
             activeServices: Array.from(
               new Set(patEnrollments.filter((se) => se.status !== 'Discontinued').map((se) => se.serviceType)),
             ),
-            verifiedPaidPaisa,
-            remainingBalancePaisa,
+            verifiedPaidPaisa: canViewPayments ? verifiedPaidPaisa : null,
+            remainingBalancePaisa: canViewPayments ? remainingBalancePaisa : null,
           };
         });
 
@@ -138,8 +139,12 @@ router.get('/', requireAuth, requirePermission('patients.view', 'Patients'), asy
   }
 });
 
-router.get('/:id/profile', requireAuth, requirePermission('patients.view', 'Patients'), async (req, res) => {
+router.get('/:id/profile', requireAuth, requirePermission('patients.view', 'Patients'), async (req: AuthenticatedRequest, res) => {
   try {
+    const actor = req.authUser!;
+    const canViewPayments = hasPermission(actor, 'payments.view');
+    const canViewAudit = hasPermission(actor, 'audit.view');
+    const canViewSeminars = hasPermission(actor, 'seminars.view');
     const repo = getRepository();
     const id = String(req.params.id);
     const today = getDhakaTodayIso(0);
@@ -317,34 +322,71 @@ router.get('/:id/profile', requireAuth, requirePermission('patients.view', 'Pati
       ]);
       const activityHistory = auditLogs.filter((l) => relatedIds.has(l.recordId)).slice(0, 80);
 
+      const safeConsultations = canViewPayments
+        ? consultations
+        : consultations.map((c) => ({
+            ...c,
+            consultationFeePaisa: null,
+            netChargePaisa: null,
+            verifiedPaymentsPaisa: null,
+            pendingPaymentsPaisa: null,
+            verifiedRefundsPaisa: null,
+            remainingBalancePaisa: null,
+          }));
+
+      const safeServiceBalances = canViewPayments
+        ? serviceBalances
+        : serviceBalances.map((se) => ({
+            ...se,
+            packageFeePaisa: 0,
+            discountPaisa: 0,
+            netPackagePaisa: 0,
+            netChargePaisa: null,
+            verifiedPaymentsPaisa: null,
+            pendingPaymentsPaisa: null,
+            verifiedRefundsPaisa: null,
+            remainingBalancePaisa: null,
+          }));
+
+      const safeTreatments = canViewPayments
+        ? patTreatments
+        : patTreatments.map((t) => ({
+            ...t,
+            packageFeePaisa: 0,
+            discountPaisa: 0,
+            netPackagePaisa: 0,
+          }));
+
       return {
         patient,
-        sourceLead,
+        sourceLead: canViewSeminars ? sourceLead : null,
         doctors,
         doctorsCatalog,
-        treatments: patTreatments,
+        treatments: safeTreatments,
         sessions: patSessions,
-        serviceEnrollments: serviceBalances,
-        serviceBalances,
-        detoxEnrollments: serviceBalances.filter((se) => se.serviceType === 'DETOX'),
+        serviceEnrollments: safeServiceBalances,
+        serviceBalances: safeServiceBalances,
+        detoxEnrollments: safeServiceBalances.filter((se) => se.serviceType === 'DETOX'),
         detoxSessions: patDetoxSessions,
         dietCards,
         dietDailyLogs: patDietLogs,
         appointments: patAppointments,
-        consultations,
+        consultations: safeConsultations,
         consultationEntitlement,
-        payments: patPayments,
-        installments: patInstallments,
-        refunds: patRefunds,
-        financialSummary: {
-          netPackageTotalPaisa,
-          consultationFeesTotalPaisa,
-          verifiedPaymentsTotalPaisa,
-          pendingPaymentsTotalPaisa,
-          verifiedRefundsTotalPaisa,
-          remainingBalancePaisa,
-        },
-        activityHistory,
+        payments: canViewPayments ? patPayments : [],
+        installments: canViewPayments ? patInstallments : [],
+        refunds: canViewPayments ? patRefunds : [],
+        financialSummary: canViewPayments
+          ? {
+              netPackageTotalPaisa,
+              consultationFeesTotalPaisa,
+              verifiedPaymentsTotalPaisa,
+              pendingPaymentsTotalPaisa,
+              verifiedRefundsTotalPaisa,
+              remainingBalancePaisa,
+            }
+          : null,
+        activityHistory: canViewAudit ? activityHistory : [],
       };
     });
 

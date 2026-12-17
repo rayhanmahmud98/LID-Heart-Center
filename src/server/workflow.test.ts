@@ -17,6 +17,22 @@ import { validateAppointmentSlot } from '../shared/scheduling.ts';
 import { addCalendarDaysIso, addCalendarMonthsIso, getDhakaDateIso } from '../shared/date.ts';
 import { assertUserModificationAllowed, toCanonicalRole } from '../shared/rbac.ts';
 
+interface TestSession {
+  cookieHeader: string;
+  csrfToken: string;
+}
+
+function extractTestSession(res: Response, data: Record<string, any>): TestSession {
+  const setCookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+  const cookiePairs = setCookies
+    .map((raw) => raw.split(';')[0]?.trim())
+    .filter((pair): pair is string => Boolean(pair && !pair.endsWith('=')));
+  return {
+    cookieHeader: cookiePairs.join('; '),
+    csrfToken: String(data.csrfToken ?? ''),
+  };
+}
+
 test('Transactional rollback restores state on EECP duplicate completed session failure', async () => {
   const repo = new MemoryPreviewRepository();
 
@@ -174,17 +190,22 @@ test('HTTP API workflows enforce RBAC, Main Admin guard, EECP integrity, payment
     assert.ok(address && typeof address === 'object');
     const baseUrl = `http://127.0.0.1:${address.port}`;
 
-    async function api(path: string, opts: RequestInit = {}, token?: string) {
+    async function api(path: string, opts: RequestInit = {}, session?: TestSession) {
       const headers = new Headers(opts.headers);
+      headers.set('X-Requested-With', 'XMLHttpRequest');
       if (!headers.has('Content-Type') && opts.body) {
         headers.set('Content-Type', 'application/json');
       }
-      if (token) {
-        headers.set('Authorization', `Bearer ${token}`);
+      if (session) {
+        if (session.cookieHeader) headers.set('Cookie', session.cookieHeader);
+        const method = (opts.method ?? 'GET').toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && session.csrfToken) {
+          headers.set('X-CSRF-Token', session.csrfToken);
+        }
       }
       const res = await fetch(`${baseUrl}${path}`, { ...opts, headers });
       const data = (await res.json()) as Record<string, any>;
-      return { status: res.status, data };
+      return { status: res.status, data, session: extractTestSession(res, data) };
     }
 
     // 1. Health check & unauthenticated guard
@@ -201,28 +222,29 @@ test('HTTP API workflows enforce RBAC, Main Admin guard, EECP integrity, payment
       body: JSON.stringify({ userId: 'usr-main-1' }),
     });
     assert.equal(loginMain.status, 200);
-    const mainToken = loginMain.data.token as string;
+    assert.equal(loginMain.data.token, undefined);
+    const mainToken = loginMain.session;
 
     const loginRec = await api('/api/auth/demo-login', {
       method: 'POST',
       body: JSON.stringify({ userId: 'usr-rec-1' }),
     });
     assert.equal(loginRec.status, 200);
-    const recToken = loginRec.data.token as string;
+    const recToken = loginRec.session;
 
     const loginSys = await api('/api/auth/demo-login', {
       method: 'POST',
       body: JSON.stringify({ userId: 'usr-sys-1' }),
     });
     assert.equal(loginSys.status, 200);
-    const sysToken = loginSys.data.token as string;
+    const sysToken = loginSys.session;
 
     const loginMgr = await api('/api/auth/demo-login', {
       method: 'POST',
       body: JSON.stringify({ userId: 'usr-mgr-1' }),
     });
     assert.equal(loginMgr.status, 200);
-    const mgrToken = loginMgr.data.token as string;
+    const mgrToken = loginMgr.session;
 
     // 3. RBAC enforcement + audit trail on denied call
     const deniedUsers = await api('/api/admin/users', {}, recToken);
@@ -642,17 +664,20 @@ test('Production seeding excludes demo patients/payments and isolates MAIN_ADMIN
 
       const loginRes = await fetch(`${base}/api/auth/login`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({ email: 'owner@lidheartcenter.com', password: 'OwnerSecret#2026' }),
       });
       assert.equal(loginRes.status, 200);
-      const loginData = (await loginRes.json()) as { token: string };
+      const loginData = (await loginRes.json()) as Record<string, any>;
+      const ownerSession = extractTestSession(loginRes, loginData);
 
       const resetRes = await fetch(`${base}/api/settings/reset-demo`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${loginData.token}`,
+          'X-Requested-With': 'XMLHttpRequest',
+          Cookie: ownerSession.cookieHeader,
+          'X-CSRF-Token': ownerSession.csrfToken,
         },
         body: JSON.stringify({ confirmPhrase: 'RESET DEMO' }),
       });
@@ -882,17 +907,22 @@ test('Regression suite for DEF-01 through DEF-09 security, workflow, validation,
     assert.ok(address && typeof address === 'object');
     const baseUrl = `http://127.0.0.1:${address.port}`;
 
-    async function api(route: string, opts: RequestInit = {}, token?: string) {
+    async function api(route: string, opts: RequestInit = {}, session?: TestSession) {
       const headers = new Headers(opts.headers);
+      headers.set('X-Requested-With', 'XMLHttpRequest');
       if (!headers.has('Content-Type') && opts.body) {
         headers.set('Content-Type', 'application/json');
       }
-      if (token) {
-        headers.set('Authorization', `Bearer ${token}`);
+      if (session) {
+        if (session.cookieHeader) headers.set('Cookie', session.cookieHeader);
+        const method = (opts.method ?? 'GET').toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && session.csrfToken) {
+          headers.set('X-CSRF-Token', session.csrfToken);
+        }
       }
       const res = await fetch(`${baseUrl}${route}`, { ...opts, headers });
       const data = (await res.json()) as Record<string, any>;
-      return { status: res.status, data };
+      return { status: res.status, data, session: extractTestSession(res, data) };
     }
 
     const demoLogin = async (userId: string) => {
@@ -901,7 +931,7 @@ test('Regression suite for DEF-01 through DEF-09 security, workflow, validation,
         body: JSON.stringify({ userId }),
       });
       assert.equal(res.status, 200);
-      return res.data.token as string;
+      return res.session;
     };
 
     const mainToken = await demoLogin('usr-main-1');
@@ -1132,7 +1162,7 @@ test('Regression suite for DEF-01 through DEF-09 security, workflow, validation,
       body: JSON.stringify({ email: 'tempop@lidheartcenter.com', password: 'TempPassword#1' }),
     });
     assert.equal(tempLogin1.status, 200);
-    const tempToken1 = tempLogin1.data.token as string;
+    const tempToken1 = tempLogin1.session;
 
     // Change password -> revokes prior token tempToken1
     const chgPw = await api(
@@ -1153,7 +1183,7 @@ test('Regression suite for DEF-01 through DEF-09 security, workflow, validation,
       body: JSON.stringify({ email: 'tempop@lidheartcenter.com', password: 'TempPassword#2' }),
     });
     assert.equal(tempLogin2.status, 200);
-    const tempToken2 = tempLogin2.data.token as string;
+    const tempToken2 = tempLogin2.session;
 
     const deactivateTemp = await api(`/api/admin/users/${tempUserId}`, { method: 'DELETE' }, mainToken);
     assert.equal(deactivateTemp.status, 200);
@@ -1461,17 +1491,22 @@ test('Phase 2 HTTP API enforces 4-role RBAC boundaries, SUPER_ADMIN governance, 
     assert.ok(address && typeof address === 'object');
     const baseUrl = `http://127.0.0.1:${address.port}`;
 
-    async function api(route: string, opts: RequestInit = {}, token?: string) {
+    async function api(route: string, opts: RequestInit = {}, session?: TestSession) {
       const headers = new Headers(opts.headers);
+      headers.set('X-Requested-With', 'XMLHttpRequest');
       if (!headers.has('Content-Type') && opts.body) {
         headers.set('Content-Type', 'application/json');
       }
-      if (token) {
-        headers.set('Authorization', `Bearer ${token}`);
+      if (session) {
+        if (session.cookieHeader) headers.set('Cookie', session.cookieHeader);
+        const method = (opts.method ?? 'GET').toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && session.csrfToken) {
+          headers.set('X-CSRF-Token', session.csrfToken);
+        }
       }
       const res = await fetch(`${baseUrl}${route}`, { ...opts, headers });
       const data = (await res.json()) as Record<string, any>;
-      return { status: res.status, data };
+      return { status: res.status, data, session: extractTestSession(res, data) };
     }
 
     // 1. Bootstrap exposes strictly the 4 canonical roles
@@ -1489,7 +1524,7 @@ test('Phase 2 HTTP API enforces 4-role RBAC boundaries, SUPER_ADMIN governance, 
         body: JSON.stringify({ userId }),
       });
       assert.equal(res.status, 200);
-      return res.data.token as string;
+      return res.session;
     };
 
     const superToken = await demoLogin('usr-main-1');
@@ -1709,17 +1744,22 @@ test('Phase 3 HTTP API workflows: Detox, Diet Card, Doctors, Cabins, Machines, E
     assert.ok(address && typeof address === 'object');
     const baseUrl = `http://127.0.0.1:${address.port}`;
 
-    async function api(route: string, opts: RequestInit = {}, token?: string) {
+    async function api(route: string, opts: RequestInit = {}, session?: TestSession) {
       const headers = new Headers(opts.headers);
+      headers.set('X-Requested-With', 'XMLHttpRequest');
       if (!headers.has('Content-Type') && opts.body) {
         headers.set('Content-Type', 'application/json');
       }
-      if (token) {
-        headers.set('Authorization', `Bearer ${token}`);
+      if (session) {
+        if (session.cookieHeader) headers.set('Cookie', session.cookieHeader);
+        const method = (opts.method ?? 'GET').toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && session.csrfToken) {
+          headers.set('X-CSRF-Token', session.csrfToken);
+        }
       }
       const res = await fetch(`${baseUrl}${route}`, { ...opts, headers });
       const data = (await res.json()) as Record<string, any>;
-      return { status: res.status, data };
+      return { status: res.status, data, session: extractTestSession(res, data) };
     }
 
     const demoLogin = async (userId: string) => {
@@ -1728,7 +1768,7 @@ test('Phase 3 HTTP API workflows: Detox, Diet Card, Doctors, Cabins, Machines, E
         body: JSON.stringify({ userId }),
       });
       assert.equal(res.status, 200);
-      return res.data.token as string;
+      return res.session;
     };
 
     const superToken = await demoLogin('usr-main-1'); // SUPER_ADMIN

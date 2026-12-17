@@ -1,12 +1,25 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import { generateSessionToken, hashPassword, hashSessionToken, verifyPassword } from '../crypto.ts';
 import {
+  computeCsrfToken,
+  generateSessionToken,
+  hashPassword,
+  hashSessionToken,
+  verifyPassword,
+} from '../crypto.ts';
+import {
+  CSRF_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
   buildAuditLog,
+  clearSessionCookies,
   getClientIp,
+  parseCookies,
   requireAuth,
+  resolveRequestSession,
   sanitizeUser,
+  setCsrfCookie,
+  setSessionCookies,
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import { getRepository } from '../store/index.ts';
@@ -115,17 +128,19 @@ router.post('/claim-main-admin', async (req, res) => {
       return { user: updatedMain, rawToken: token, timeoutMinutes: settings.sessionTimeoutMinutes || 480 };
     });
 
+    const tokenHash = hashSessionToken(rawToken);
     await repo.createSession({
       id: `ses-${crypto.randomUUID()}`,
       userId: user.id,
-      tokenHash: hashSessionToken(rawToken),
+      tokenHash,
       ipAddress: ip,
       expiresAt: new Date(Date.now() + timeoutMinutes * 60 * 1000).toISOString(),
       revokedAt: null,
       createdAt: new Date().toISOString(),
     });
 
-    res.json({ token: rawToken, user: sanitizeUser(user) });
+    setSessionCookies(req, res, rawToken, tokenHash, timeoutMinutes * 60);
+    res.json({ user: sanitizeUser(user), csrfToken: computeCsrfToken(tokenHash) });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unable to claim Main Admin account.';
     res.status(400).json({ error: message });
@@ -207,17 +222,19 @@ router.post('/login', async (req, res) => {
     }
 
     const rawToken = generateSessionToken();
+    const tokenHash = hashSessionToken(rawToken);
     await repo.createSession({
       id: `ses-${crypto.randomUUID()}`,
       userId: result.user.id,
-      tokenHash: hashSessionToken(rawToken),
+      tokenHash,
       ipAddress: ip,
       expiresAt: new Date(Date.now() + result.timeoutMinutes * 60 * 1000).toISOString(),
       revokedAt: null,
       createdAt: new Date().toISOString(),
     });
 
-    res.json({ token: rawToken, user: sanitizeUser(result.user) });
+    setSessionCookies(req, res, rawToken, tokenHash, result.timeoutMinutes * 60);
+    res.json({ user: sanitizeUser(result.user), csrfToken: computeCsrfToken(tokenHash) });
   } catch (err) {
     console.error('Login error:', err);
     res.status(500).json({ error: 'Authentication failed.' });
@@ -272,27 +289,58 @@ router.post('/demo-login', async (req, res) => {
     }
 
     const rawToken = generateSessionToken();
+    const tokenHash = hashSessionToken(rawToken);
     await repo.createSession({
       id: `ses-${crypto.randomUUID()}`,
       userId: result.user.id,
-      tokenHash: hashSessionToken(rawToken),
+      tokenHash,
       ipAddress: ip,
       expiresAt: new Date(Date.now() + result.timeoutMinutes * 60 * 1000).toISOString(),
       revokedAt: null,
       createdAt: new Date().toISOString(),
     });
 
-    res.json({ token: rawToken, user: sanitizeUser(result.user) });
+    setSessionCookies(req, res, rawToken, tokenHash, result.timeoutMinutes * 60);
+    res.json({ user: sanitizeUser(result.user), csrfToken: computeCsrfToken(tokenHash) });
   } catch (err) {
     console.error('Demo login error:', err);
     res.status(500).json({ error: 'Unable to start demo session.' });
   }
 });
 
+router.get('/session', async (req, res) => {
+  try {
+    const repo = getRepository();
+    const storageStatus = await repo.getStorageStatus();
+    const cookies = parseCookies(req.headers.cookie);
+    const resolved = await resolveRequestSession(req);
+    if (!resolved) {
+      if (cookies[SESSION_COOKIE_NAME] || cookies[CSRF_COOKIE_NAME]) {
+        clearSessionCookies(req, res);
+      }
+      res.json({ authenticated: false, user: null, storageStatus, csrfToken: null });
+      return;
+    }
+    const csrfToken = computeCsrfToken(resolved.tokenHash);
+    if (cookies[CSRF_COOKIE_NAME] !== csrfToken) {
+      setCsrfCookie(req, res, resolved.tokenHash);
+    }
+    res.json({ authenticated: true, user: resolved.user, storageStatus, csrfToken });
+  } catch (err) {
+    console.error('Session status error:', err);
+    res.status(500).json({ error: 'Unable to verify session.' });
+  }
+});
+
 router.get('/me', requireAuth, async (req: AuthenticatedRequest, res) => {
   const repo = getRepository();
   const storageStatus = await repo.getStorageStatus();
-  res.json({ user: req.authUser, storageStatus });
+  const csrfToken = req.authTokenHash ? computeCsrfToken(req.authTokenHash) : '';
+  const cookies = parseCookies(req.headers.cookie);
+  if (req.authTokenHash && cookies[CSRF_COOKIE_NAME] !== csrfToken) {
+    setCsrfCookie(req, res, req.authTokenHash);
+  }
+  res.json({ user: req.authUser, storageStatus, csrfToken });
 });
 
 router.post('/logout', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -314,6 +362,7 @@ router.post('/logout', requireAuth, async (req: AuthenticatedRequest, res) => {
       }),
     );
   }
+  clearSessionCookies(req, res);
   res.json({ ok: true });
 });
 
@@ -356,6 +405,7 @@ router.post('/change-password', requireAuth, async (req: AuthenticatedRequest, r
       );
     });
     await repo.revokeUserSessions(actor.id);
+    clearSessionCookies(req, res);
     res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to change password.' });
