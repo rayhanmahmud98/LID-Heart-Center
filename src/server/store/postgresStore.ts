@@ -77,7 +77,11 @@ export class PostgresRepository implements IClinicRepository {
       try {
         await client.query("SELECT pg_advisory_lock(hashtext('lid_erp_init'))");
         locked = true;
-        const migrationFiles = ['0001_initial_schema.sql', '0002_service_expansion.sql'];
+        const migrationFiles = [
+          '0001_initial_schema.sql',
+          '0002_service_expansion.sql',
+          '0003_user_profile_fields.sql',
+        ];
         for (const file of migrationFiles) {
           const migrationPath = path.resolve(process.cwd(), 'src/db/migrations', file);
           if (fs.existsSync(migrationPath)) {
@@ -158,12 +162,26 @@ export class PostgresRepository implements IClinicRepository {
       const canonicalRole = toCanonicalRole(u.role);
       const legacyRole = u.legacyRole ?? (u.role !== canonicalRole ? u.role : null);
       await client.query(
-        `INSERT INTO users (id, user_code, name, email, phone, password_hash, role, legacy_role, permissions, is_main_admin, status, last_login, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13)
+        `INSERT INTO users (
+           id, user_code, name, email, phone, password_hash, role, legacy_role, permissions,
+           is_main_admin, status, date_of_birth, gender, address, area_location,
+           emergency_contact_name, emergency_contact_phone, profile_photo_path,
+           profile_photo_mime, profile_photo_updated_at, last_login, created_at
+         )
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
          ON CONFLICT (id) DO UPDATE SET
            name=EXCLUDED.name, email=EXCLUDED.email, phone=EXCLUDED.phone,
            password_hash=EXCLUDED.password_hash, permissions=EXCLUDED.permissions,
            legacy_role=EXCLUDED.legacy_role,
+           date_of_birth=EXCLUDED.date_of_birth,
+           gender=EXCLUDED.gender,
+           address=EXCLUDED.address,
+           area_location=EXCLUDED.area_location,
+           emergency_contact_name=EXCLUDED.emergency_contact_name,
+           emergency_contact_phone=EXCLUDED.emergency_contact_phone,
+           profile_photo_path=EXCLUDED.profile_photo_path,
+           profile_photo_mime=EXCLUDED.profile_photo_mime,
+           profile_photo_updated_at=EXCLUDED.profile_photo_updated_at,
            status=CASE WHEN users.is_main_admin THEN users.status ELSE EXCLUDED.status END,
            role=CASE WHEN users.is_main_admin THEN users.role ELSE EXCLUDED.role END,
            last_login=EXCLUDED.last_login, updated_at=NOW()`,
@@ -179,6 +197,15 @@ export class PostgresRepository implements IClinicRepository {
           JSON.stringify(u.permissions),
           u.isMainAdmin,
           u.status,
+          u.dateOfBirth ?? null,
+          u.gender ?? '',
+          u.address ?? '',
+          u.areaLocation ?? '',
+          u.emergencyContactName ?? '',
+          u.emergencyContactPhone ?? '',
+          u.profilePhotoPath ?? null,
+          u.profilePhotoMime ?? null,
+          u.profilePhotoUpdatedAt ?? null,
           u.lastLogin,
           u.createdAt,
         ],
@@ -844,6 +871,15 @@ export class PostgresRepository implements IClinicRepository {
       permissions: normalizePermissions(rawPerms, canonicalRole),
       isMainAdmin: Boolean(r.is_main_admin),
       status: r.status as StoredUserRecord['status'],
+      dateOfBirth: (r.date_of_birth as string | null) ?? null,
+      gender: ((r.gender as string | undefined) ?? '') as StoredUserRecord['gender'],
+      address: String(r.address ?? ''),
+      areaLocation: String(r.area_location ?? ''),
+      emergencyContactName: String(r.emergency_contact_name ?? ''),
+      emergencyContactPhone: String(r.emergency_contact_phone ?? ''),
+      profilePhotoPath: (r.profile_photo_path as string | null) ?? null,
+      profilePhotoMime: (r.profile_photo_mime as string | null) ?? null,
+      profilePhotoUpdatedAt: r.profile_photo_updated_at ? toIso(r.profile_photo_updated_at) : null,
       createdAt: toIso(r.created_at),
       lastLogin: r.last_login ? toIso(r.last_login) : null,
     };
@@ -951,8 +987,13 @@ export class PostgresRepository implements IClinicRepository {
         const canonicalRole = toCanonicalRole(u.role);
         const legacyRole = u.legacyRole ?? (u.role !== canonicalRole ? u.role : null);
         await client.query(
-          `INSERT INTO users (id, user_code, name, email, phone, password_hash, role, legacy_role, permissions, is_main_admin, status, last_login, created_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13)`,
+          `INSERT INTO users (
+             id, user_code, name, email, phone, password_hash, role, legacy_role, permissions,
+             is_main_admin, status, date_of_birth, gender, address, area_location,
+             emergency_contact_name, emergency_contact_phone, profile_photo_path,
+             profile_photo_mime, profile_photo_updated_at, last_login, created_at
+           )
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
           [
             u.id,
             u.userCode,
@@ -965,6 +1006,15 @@ export class PostgresRepository implements IClinicRepository {
             JSON.stringify(u.permissions),
             u.isMainAdmin,
             u.status,
+            u.dateOfBirth ?? null,
+            u.gender ?? '',
+            u.address ?? '',
+            u.areaLocation ?? '',
+            u.emergencyContactName ?? '',
+            u.emergencyContactPhone ?? '',
+            u.profilePhotoPath ?? null,
+            u.profilePhotoMime ?? null,
+            u.profilePhotoUpdatedAt ?? null,
             u.lastLogin,
             u.createdAt,
           ],
@@ -974,7 +1024,14 @@ export class PostgresRepository implements IClinicRepository {
         const canonicalRole = toCanonicalRole(u.role);
         const legacyRole = u.legacyRole ?? (u.role !== canonicalRole ? u.role : null);
         await client.query(
-          `UPDATE users SET name=$2, email=$3, phone=$4, password_hash=$5, role=$6, legacy_role=COALESCE($7, legacy_role), permissions=$8::jsonb, status=$9, last_login=$10, updated_at=NOW() WHERE id=$1`,
+          `UPDATE users SET
+             name=$2, email=$3, phone=$4, password_hash=$5, role=$6,
+             legacy_role=COALESCE($7, legacy_role), permissions=$8::jsonb, status=$9,
+             date_of_birth=$10, gender=$11, address=$12, area_location=$13,
+             emergency_contact_name=$14, emergency_contact_phone=$15,
+             profile_photo_path=$16, profile_photo_mime=$17, profile_photo_updated_at=$18,
+             last_login=$19, updated_at=NOW()
+           WHERE id=$1`,
           [
             u.id,
             u.name,
@@ -985,6 +1042,15 @@ export class PostgresRepository implements IClinicRepository {
             legacyRole,
             JSON.stringify(u.permissions),
             u.status,
+            u.dateOfBirth ?? null,
+            u.gender ?? '',
+            u.address ?? '',
+            u.areaLocation ?? '',
+            u.emergencyContactName ?? '',
+            u.emergencyContactPhone ?? '',
+            u.profilePhotoPath ?? null,
+            u.profilePhotoMime ?? null,
+            u.profilePhotoUpdatedAt ?? null,
             u.lastLogin,
           ],
         );
@@ -3294,7 +3360,9 @@ export class PostgresRepository implements IClinicRepository {
   ): Promise<{ session: SessionRecord; user: StoredUserRecord } | null> {
     await this.ensureInitialized();
     const { rows } = await this.pool.query(
-      `SELECT s.*, u.id AS u_id, u.user_code, u.name, u.email, u.phone, u.password_hash, u.role, u.legacy_role, u.permissions, u.is_main_admin, u.status, u.last_login, u.created_at AS u_created_at
+      `SELECT s.*, u.id AS u_id, u.user_code, u.name, u.email, u.phone, u.password_hash, u.role, u.legacy_role, u.permissions, u.is_main_admin, u.status,
+              u.date_of_birth, u.gender, u.address, u.area_location, u.emergency_contact_name, u.emergency_contact_phone,
+              u.profile_photo_path, u.profile_photo_mime, u.profile_photo_updated_at, u.last_login, u.created_at AS u_created_at
        FROM user_sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW() AND u.status = 'Active'
@@ -3328,6 +3396,15 @@ export class PostgresRepository implements IClinicRepository {
         ),
         isMainAdmin: r.is_main_admin,
         status: r.status,
+        dateOfBirth: (r.date_of_birth as string | null) ?? null,
+        gender: ((r.gender as string | undefined) ?? '') as StoredUserRecord['gender'],
+        address: String(r.address ?? ''),
+        areaLocation: String(r.area_location ?? ''),
+        emergencyContactName: String(r.emergency_contact_name ?? ''),
+        emergencyContactPhone: String(r.emergency_contact_phone ?? ''),
+        profilePhotoPath: (r.profile_photo_path as string | null) ?? null,
+        profilePhotoMime: (r.profile_photo_mime as string | null) ?? null,
+        profilePhotoUpdatedAt: r.profile_photo_updated_at ? toIso(r.profile_photo_updated_at) : null,
         createdAt: toIso(r.u_created_at),
         lastLogin: r.last_login ? toIso(r.last_login) : null,
       },

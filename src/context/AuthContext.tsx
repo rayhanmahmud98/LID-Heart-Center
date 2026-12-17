@@ -45,7 +45,12 @@ interface AuthContextValue {
   login: (email: string, password: string) => Promise<void>;
   demoLogin: (userId: string) => Promise<void>;
   claimMainAdmin: (password: string) => Promise<void>;
-  changePassword: (currentPassword: string | undefined, newPassword: string) => Promise<void>;
+  changePassword: (
+    currentPassword: string | undefined,
+    newPassword: string,
+    confirmPassword?: string,
+  ) => Promise<void>;
+  syncUser: (nextUser: UserRecord) => void;
   logout: () => Promise<void>;
   refreshBootstrap: () => Promise<void>;
   can: (permission: PermissionKey) => boolean;
@@ -138,10 +143,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const changePassword = useCallback(
-    async (currentPassword: string | undefined, newPassword: string) => {
+    async (currentPassword: string | undefined, newPassword: string, confirmPassword?: string) => {
+      const payload: Record<string, string | undefined> = { currentPassword, newPassword };
+      if (confirmPassword !== undefined) {
+        payload.confirmPassword = confirmPassword;
+      }
       await apiFetch('/api/auth/change-password', {
         method: 'POST',
-        body: JSON.stringify({ currentPassword, newPassword }),
+        body: JSON.stringify(payload),
       });
       // Server revokes all active sessions and clears cookies on password change.
       setCsrfToken(null);
@@ -149,6 +158,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [],
   );
+
+  const syncUser = useCallback((nextUser: UserRecord) => {
+    setUser(nextUser);
+  }, []);
 
   const logout = useCallback(async () => {
     try {
@@ -201,6 +214,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         demoLogin,
         claimMainAdmin,
         changePassword,
+        syncUser,
         logout,
         refreshBootstrap,
         can,

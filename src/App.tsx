@@ -22,6 +22,7 @@ import { AdminPage } from './pages/AdminPage.tsx';
 import { AuditLogsPage } from './pages/AuditLogsPage.tsx';
 import { ReportsPage } from './pages/ReportsPage.tsx';
 import { SettingsPage } from './pages/SettingsPage.tsx';
+import { MyProfilePage } from './pages/MyProfilePage.tsx';
 import type { PermissionKey } from './shared/types.ts';
 
 function RequirePermission({
@@ -256,6 +257,7 @@ function AuthenticatedRoutes() {
             </RequirePermission>
           }
         />
+        <Route path="/my-profile" element={<MyProfilePage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </AppShell>

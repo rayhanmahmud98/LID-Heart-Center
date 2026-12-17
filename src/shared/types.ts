@@ -190,8 +190,53 @@ export interface UserRecord {
   permissions: PermissionKey[];
   isMainAdmin: boolean;
   status: AccountStatus;
+  dateOfBirth?: string | null;
+  gender?: '' | 'Male' | 'Female' | 'Other' | 'Prefer not to say';
+  address?: string;
+  areaLocation?: string;
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  profilePhotoUrl?: string | null;
+  profilePhotoUpdatedAt?: string | null;
   createdAt: string;
   lastLogin: string | null;
+}
+
+export interface UserProfileAccountInfo {
+  userId: string;
+  userCode: string;
+  employeeId: string | null;
+  role: CanonicalUserRole;
+  roleLabel: string;
+  department: string | null;
+  designation: string | null;
+  status: AccountStatus;
+  joiningDate: string | null;
+  createdAt: string;
+  lastLogin: string | null;
+  isMainAdmin: boolean;
+}
+
+export interface ProfileActivityItem {
+  id: string;
+  auditCode: string;
+  timestamp: string;
+  action: string;
+  module: string;
+  description: string;
+  success: boolean;
+  ipAddress: string;
+}
+
+export interface UserProfilePayload {
+  user: UserRecord;
+  accountInfo: UserProfileAccountInfo;
+  photoStorage: {
+    backend: 'local-disk';
+    configuredViaEnv: boolean;
+    directoryHint: string;
+    persistentWarning: string | null;
+  };
 }
 
 export interface StaffProfile {

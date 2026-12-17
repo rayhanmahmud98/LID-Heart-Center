@@ -127,6 +127,13 @@ export class MemoryPreviewRepository implements IClinicRepository {
       updateUser: async (user) => {
         const idx = state.users.findIndex((u) => u.id === user.id);
         if (idx === -1) throw new Error('User not found.');
+        if (
+          state.users.some(
+            (u) => u.id !== user.id && u.email.toLowerCase() === user.email.toLowerCase(),
+          )
+        ) {
+          throw new Error('An account with this email address already exists.');
+        }
         state.users[idx] = clone(user);
       },
 

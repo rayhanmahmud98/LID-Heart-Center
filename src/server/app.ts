@@ -1,6 +1,7 @@
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import authRoutes from './routes/auth.ts';
+import profileRoutes from './routes/profile.ts';
 import dashboardRoutes from './routes/dashboard.ts';
 import seminarsRoutes from './routes/seminars.ts';
 import patientsRoutes from './routes/patients.ts';
@@ -46,6 +47,16 @@ export function createApiApp(options?: { disableRateLimit?: boolean }) {
     message: { error: 'Too many authentication attempts. Please wait a minute and try again.' },
   });
 
+  const passwordChangeLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: {
+      error: 'Too many password change attempts. Please wait 15 minutes before trying again.',
+    },
+  });
+
   app.get('/api/health', async (_req, res) => {
     const repo = getRepository();
     const storage = await repo.getStorageStatus();
@@ -54,8 +65,11 @@ export function createApiApp(options?: { disableRateLimit?: boolean }) {
 
   if (options?.disableRateLimit) {
     app.use('/api/auth', authRoutes);
+    app.use('/api/auth', profileRoutes);
   } else {
+    app.use('/api/auth/change-password', passwordChangeLimiter);
     app.use('/api/auth', authLimiter, authRoutes);
+    app.use('/api/auth', authLimiter, profileRoutes);
   }
 
   app.use('/api/dashboard', dashboardRoutes);

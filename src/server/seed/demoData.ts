@@ -37,6 +37,8 @@ import type {
 
 export interface StoredUserRecord extends UserRecord {
   passwordHash: string;
+  profilePhotoPath?: string | null;
+  profilePhotoMime?: string | null;
 }
 
 export interface ErpDataset {
@@ -336,6 +338,15 @@ export function upcastBackupSnapshot(raw: unknown): ErpDataset {
               ? u.role
               : null,
         permissions: normalizePermissions(u.permissions, canonicalRole),
+        dateOfBirth: u.dateOfBirth ?? null,
+        gender: u.gender ?? '',
+        address: u.address ?? '',
+        areaLocation: u.areaLocation ?? '',
+        emergencyContactName: u.emergencyContactName ?? '',
+        emergencyContactPhone: u.emergencyContactPhone ?? '',
+        profilePhotoPath: u.profilePhotoPath ?? null,
+        profilePhotoMime: u.profilePhotoMime ?? null,
+        profilePhotoUpdatedAt: u.profilePhotoUpdatedAt ?? null,
       };
     }),
     staff,

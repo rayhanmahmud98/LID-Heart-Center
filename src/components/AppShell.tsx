@@ -1,10 +1,11 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
   Activity,
   BarChart3,
   Building2,
   CalendarClock,
+  ChevronDown,
   ClipboardList,
   Cpu,
   CreditCard,
@@ -20,6 +21,7 @@ import {
   Settings,
   ShieldCheck,
   Stethoscope,
+  UserCircle2,
   UserCog,
   Users,
   UsersRound,
@@ -29,6 +31,7 @@ import {
 import { useAuth } from '../context/AuthContext.tsx';
 import { isNavHrefActive } from '../lib/clinicUi.ts';
 import { ClinicLogo } from './ClinicLogo.tsx';
+import { UserAvatar } from './UserAvatar.tsx';
 import { ROLE_LABELS, toCanonicalRole } from '../shared/rbac.ts';
 import type { PermissionKey } from '../shared/types.ts';
 
@@ -142,16 +145,43 @@ const ROUTE_TITLES: Record<string, string> = {
   '/audit-logs': 'Append-Only Audit Logs',
   '/reports': 'Operational Cash-Basis Reports',
   '/settings': 'Clinic Settings & Database Backup',
+  '/my-profile': 'My Profile & Account',
 };
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { user, isSuperAdmin, storageStatus, changePassword, logout, can, canAny } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [showPwModal, setShowPwModal] = useState(false);
   const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [pwError, setPwError] = useState('');
   const [pwBusy, setPwBusy] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const location = useLocation();
+
+  useEffect(() => {
+    setProfileMenuOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(event.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setProfileMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [profileMenuOpen]);
 
   const handlePasswordChange = async (e: FormEvent) => {
     e.preventDefault();
@@ -166,7 +196,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
     setPwBusy(true);
     try {
-      await changePassword(pwForm.currentPassword, pwForm.newPassword);
+      await changePassword(pwForm.currentPassword, pwForm.newPassword, pwForm.confirmPassword);
       setShowPwModal(false);
       setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
     } catch (err) {
@@ -235,14 +265,30 @@ export function AppShell({ children }: { children: ReactNode }) {
         })}
       </nav>
 
-      <div className="p-3 border-t border-slate-200 bg-slate-50/70 shrink-0">
-        <div className="px-2 py-1.5">
-          <div className="text-xs font-semibold text-slate-900 truncate">{user?.name}</div>
-          <div className="text-[11px] text-slate-500 truncate">
-            {user ? ROLE_LABELS[toCanonicalRole(user.role)] : ''}
+      <div className="p-3 border-t border-slate-200 bg-slate-50/70 shrink-0 space-y-2">
+        <Link
+          to="/my-profile"
+          onClick={() => setMobileOpen(false)}
+          className={`flex items-center gap-2.5 px-2.5 py-2 rounded-xl border transition-colors ${
+            location.pathname === '/my-profile'
+              ? 'bg-red-50 border-red-200 text-[#DC2626]'
+              : 'bg-white border-slate-200 hover:bg-slate-100 text-slate-900'
+          }`}
+        >
+          <UserAvatar
+            name={user?.name ?? 'User'}
+            photoUrl={user?.profilePhotoUrl}
+            size="sm"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold truncate">{user?.name}</div>
+            <div className="text-[11px] text-slate-500 truncate">
+              {user ? ROLE_LABELS[toCanonicalRole(user.role)] : ''}
+            </div>
           </div>
-        </div>
-        <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <span className="text-[11px] font-semibold text-[#DC2626] shrink-0">My Profile</span>
+        </Link>
+        <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
             onClick={() => {
@@ -310,10 +356,82 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            <div className="hidden md:flex items-center gap-2 text-xs text-slate-600">
-              <span className="font-medium text-slate-900">{user?.name}</span>
-              <span aria-hidden="true">·</span>
-              <span>{user ? ROLE_LABELS[toCanonicalRole(user.role)] : ''}</span>
+            <div className="relative" ref={profileMenuRef}>
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={profileMenuOpen}
+                aria-label="Open account menu"
+                onClick={() => setProfileMenuOpen((open) => !open)}
+                className="flex items-center gap-2.5 px-2 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 transition-colors"
+              >
+                <UserAvatar
+                  name={user?.name ?? 'User'}
+                  photoUrl={user?.profilePhotoUrl}
+                  size="sm"
+                />
+                <div className="hidden md:block text-left leading-tight max-w-[180px]">
+                  <div className="text-xs font-semibold text-slate-900 truncate">{user?.name}</div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {user ? ROLE_LABELS[toCanonicalRole(user.role)] : ''}
+                  </div>
+                </div>
+                <ChevronDown
+                  className={`w-4 h-4 text-slate-400 transition-transform ${profileMenuOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {profileMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Account actions"
+                  className="absolute right-0 mt-2 w-60 bg-white border border-slate-200 rounded-xl shadow-lg py-1.5 z-40"
+                >
+                  <div className="px-3.5 py-2.5 border-b border-slate-100">
+                    <div className="text-xs font-bold text-slate-900 truncate">{user?.name}</div>
+                    <div className="text-[11px] text-slate-500 truncate">{user?.email}</div>
+                    <div className="mt-1 inline-block text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                      {user ? ROLE_LABELS[toCanonicalRole(user.role)] : ''}
+                    </div>
+                  </div>
+                  <Link
+                    to="/my-profile"
+                    role="menuitem"
+                    onClick={() => setProfileMenuOpen(false)}
+                    className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                  >
+                    <UserCircle2 className="w-4 h-4 text-[#DC2626]" aria-hidden="true" />
+                    <span>My Profile</span>
+                  </Link>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setPwError('');
+                      setShowPwModal(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 text-left"
+                  >
+                    <KeyRound className="w-4 h-4 text-slate-500" aria-hidden="true" />
+                    <span>Change Password</span>
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      void logout();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-red-700 hover:bg-red-50 text-left"
+                  >
+                    <LogOut className="w-4 h-4" aria-hidden="true" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              )}
             </div>
             <ClinicLogo variant="header" />
           </div>

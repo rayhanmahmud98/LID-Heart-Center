@@ -191,7 +191,7 @@ export function SettingsPage() {
             </p>
             {!isPg && (
               <p className="text-xs text-slate-700">
-                To connect persistent PostgreSQL, provide <code className="font-mono bg-white/80 px-1 rounded">DATABASE_URL</code> (or <code className="font-mono bg-white/80 px-1 rounded">PGHOST</code>, <code className="font-mono bg-white/80 px-1 rounded">PGDATABASE</code>, <code className="font-mono bg-white/80 px-1 rounded">PGUSER</code>, <code className="font-mono bg-white/80 px-1 rounded">PGPASSWORD</code>), and apply <code className="font-mono bg-white/80 px-1 rounded">src/db/migrations/0001_initial_schema.sql</code> followed by <code className="font-mono bg-white/80 px-1 rounded">src/db/migrations/0002_service_expansion.sql</code>.
+                To connect persistent PostgreSQL, provide <code className="font-mono bg-white/80 px-1 rounded">DATABASE_URL</code> (or <code className="font-mono bg-white/80 px-1 rounded">PGHOST</code>, <code className="font-mono bg-white/80 px-1 rounded">PGDATABASE</code>, <code className="font-mono bg-white/80 px-1 rounded">PGUSER</code>, <code className="font-mono bg-white/80 px-1 rounded">PGPASSWORD</code>), and apply <code className="font-mono bg-white/80 px-1 rounded">src/db/migrations/0001_initial_schema.sql</code>, <code className="font-mono bg-white/80 px-1 rounded">src/db/migrations/0002_service_expansion.sql</code>, and <code className="font-mono bg-white/80 px-1 rounded">src/db/migrations/0003_user_profile_fields.sql</code>.
               </p>
             )}
           </div>

@@ -23,6 +23,7 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import { getRepository } from '../store/index.ts';
+import { validateNewPasswordPolicy } from '../../shared/profileRules.ts';
 import { isSuperAdmin, ROLE_LABELS, toCanonicalRole } from '../../shared/rbac.ts';
 import { loginSchema } from '../../shared/validation.ts';
 
@@ -38,7 +39,8 @@ const demoLoginSchema = z.object({
 
 const changePasswordSchema = z.object({
   currentPassword: z.string().optional(),
-  newPassword: z.string().min(8, 'New password must be at least 8 characters'),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters').max(128),
+  confirmPassword: z.string().optional(),
 });
 
 router.get('/bootstrap-status', async (_req, res) => {
@@ -373,8 +375,25 @@ router.post('/change-password', requireAuth, async (req: AuthenticatedRequest, r
     return;
   }
 
+  if (
+    parsed.data.confirmPassword !== undefined &&
+    parsed.data.confirmPassword !== parsed.data.newPassword
+  ) {
+    res.status(400).json({ error: 'New password and confirmation password do not match.' });
+    return;
+  }
+
+  const policyError = validateNewPasswordPolicy(parsed.data.newPassword);
+  if (policyError) {
+    res.status(400).json({ error: policyError });
+    return;
+  }
+
   const repo = getRepository();
   const actor = req.authUser!;
+  const ip = getClientIp(req);
+  let failedAuditReason: string | null = null;
+
   try {
     await repo.withTransaction(async (tx) => {
       const target = await tx.findUserById(actor.id);
@@ -384,7 +403,11 @@ router.post('/change-password', requireAuth, async (req: AuthenticatedRequest, r
           !parsed.data.currentPassword ||
           !verifyPassword(parsed.data.currentPassword, target.passwordHash)
         ) {
+          failedAuditReason = 'Current password verification failed';
           throw new Error('Current password is incorrect.');
+        }
+        if (verifyPassword(parsed.data.newPassword, target.passwordHash)) {
+          throw new Error('New password must be different from your current password.');
         }
       }
       await tx.updateUser({
@@ -394,20 +417,35 @@ router.post('/change-password', requireAuth, async (req: AuthenticatedRequest, r
       await tx.insertAuditLog(
         buildAuditLog({
           user: actor,
-          action: 'PASSWORD_CHANGE',
-          module: 'Auth',
+          action: 'PASSWORD_CHANGED',
+          module: 'USER_PROFILE',
           recordType: 'User',
           recordId: actor.id,
-          description: `${actor.name} updated their account password.`,
+          description: `${actor.name} updated their account password and revoked all active sessions.`,
           success: true,
-          ipAddress: getClientIp(req),
+          ipAddress: ip,
         }),
       );
     });
     await repo.revokeUserSessions(actor.id);
     clearSessionCookies(req, res);
-    res.json({ ok: true });
+    res.json({ ok: true, requiresReauth: true });
   } catch (err) {
+    if (failedAuditReason) {
+      await repo.appendAuditLog(
+        buildAuditLog({
+          user: actor,
+          action: 'PASSWORD_CHANGED',
+          module: 'USER_PROFILE',
+          recordType: 'User',
+          recordId: actor.id,
+          description: `Failed password change attempt for ${actor.name}.`,
+          success: false,
+          reason: failedAuditReason,
+          ipAddress: ip,
+        }),
+      );
+    }
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to change password.' });
   }
 });

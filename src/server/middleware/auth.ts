@@ -203,8 +203,16 @@ export async function csrfProtect(
 }
 
 export function sanitizeUser(u: StoredUserRecord): UserRecord {
-  const { passwordHash: _omitted, ...safe } = u;
+  const {
+    passwordHash: _omitted,
+    profilePhotoPath,
+    profilePhotoMime: _mimeOmitted,
+    ...safe
+  } = u;
   const canonicalRole = toCanonicalRole(safe.role);
+  const photoVersion = safe.profilePhotoUpdatedAt
+    ? encodeURIComponent(safe.profilePhotoUpdatedAt)
+    : '1';
   return {
     ...safe,
     role: canonicalRole,
@@ -215,6 +223,14 @@ export function sanitizeUser(u: StoredUserRecord): UserRecord {
           ? safe.role
           : null,
     permissions: normalizePermissions(safe.permissions, canonicalRole),
+    dateOfBirth: safe.dateOfBirth ?? null,
+    gender: safe.gender ?? '',
+    address: safe.address ?? '',
+    areaLocation: safe.areaLocation ?? '',
+    emergencyContactName: safe.emergencyContactName ?? '',
+    emergencyContactPhone: safe.emergencyContactPhone ?? '',
+    profilePhotoUrl: profilePhotoPath ? `/api/auth/profile/photo?v=${photoVersion}` : null,
+    profilePhotoUpdatedAt: safe.profilePhotoUpdatedAt ?? null,
   };
 }
 
