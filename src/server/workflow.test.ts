@@ -3181,6 +3181,90 @@ test('PostgresRepository Phase 3 SQL queries & parameters (doctors, cabins, expe
   assert.ok(executedQueries.some((q) => q.sql === 'COMMIT'));
 });
 
+test('PostgresRepository logs connection/initialization errors server-side while /api/health keeps its safe response structure', async () => {
+  const simulatedError = new Error('Simulated PostgreSQL TLS handshake failure: self-signed certificate');
+  const failingPool = {
+    connect: async () => {
+      throw simulatedError;
+    },
+    query: async () => {
+      throw simulatedError;
+    },
+  } as unknown as Pool;
+
+  const pgRepo = new PostgresRepository(failingPool);
+  setRepositoryForTesting(pgRepo);
+
+  const capturedErrors: string[] = [];
+  const originalConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    capturedErrors.push(args.map((a) => String(a)).join(' '));
+  };
+
+  const app = createApiApp({ disableRateLimit: true });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const res = await fetch(`http://127.0.0.1:${address.port}/api/health`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      ok: boolean;
+      service: string;
+      storage: {
+        mode: string;
+        postgresConfigured: boolean;
+        postgresConnected: boolean;
+        environmentMode: string;
+        notice: string;
+      };
+    };
+
+    assert.deepEqual(body, {
+      ok: true,
+      service: 'lid-heart-center-erp',
+      storage: {
+        mode: 'postgresql',
+        postgresConfigured: true,
+        postgresConnected: false,
+        environmentMode: 'production',
+        notice: 'PostgreSQL is configured but currently unreachable.',
+      },
+    });
+
+    // Public API response must not expose internal DB error details
+    const rawBody = JSON.stringify(body);
+    assert.equal(rawBody.includes('self-signed certificate'), false);
+    assert.equal(rawBody.includes('TLS handshake'), false);
+
+    // Server-side console.error must log both initialization step and connection failure
+    assert.ok(
+      capturedErrors.some(
+        (line) =>
+          line.includes('PostgreSQL initialization failed during step "connect":') &&
+          line.includes('Simulated PostgreSQL TLS handshake failure'),
+      ),
+      'Expected server-side initialization step error log',
+    );
+    assert.ok(
+      capturedErrors.some(
+        (line) =>
+          line.includes('PostgreSQL connection/initialization failed:') &&
+          line.includes('Simulated PostgreSQL TLS handshake failure'),
+      ),
+      'Expected server-side PostgreSQL connection/initialization failure log',
+    );
+  } finally {
+    console.error = originalConsoleError;
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve())),
+    );
+    setRepositoryForTesting(null);
+  }
+});
+
 
 
 

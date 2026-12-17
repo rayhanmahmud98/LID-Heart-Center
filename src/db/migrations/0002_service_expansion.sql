@@ -4,8 +4,7 @@
 --   * 3 services: EECP Therapy (36-session v2 + historical 35-session v1), Detox Medicine (20-25), Diet Card
 --   * New entities: cabins, doctors, expense_categories, service_enrollments, detox_sessions, diet_cards, diet_daily_logs
 --   * Updated constraints & links on 11 existing tables
-
-BEGIN;
+-- Transaction boundaries are managed atomically by src/db/migrationRunner.ts.
 
 -- ============================================================================
 -- 1. NEW MASTER TABLES: cabins, doctors, expense_categories
@@ -741,5 +740,3 @@ CREATE INDEX IF NOT EXISTS idx_payments_enrollment ON payments (service_enrollme
 CREATE INDEX IF NOT EXISTS idx_installments_enrollment ON installment_plans (service_enrollment_id);
 CREATE INDEX IF NOT EXISTS idx_refunds_enrollment ON refunds (service_enrollment_id);
 CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category_id);
-
-COMMIT;

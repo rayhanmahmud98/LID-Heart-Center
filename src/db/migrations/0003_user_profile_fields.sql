@@ -1,7 +1,6 @@
 -- LID Heart Center Clinic ERP — Self-Service User Profile Fields Migration (0003)
 -- Additive, idempotent migration extending the existing users table without creating duplicate tables.
-
-BEGIN;
+-- Transaction boundaries are managed atomically by src/db/migrationRunner.ts.
 
 ALTER TABLE users
   ADD COLUMN IF NOT EXISTS date_of_birth TEXT,
@@ -13,5 +12,3 @@ ALTER TABLE users
   ADD COLUMN IF NOT EXISTS profile_photo_path TEXT,
   ADD COLUMN IF NOT EXISTS profile_photo_mime TEXT,
   ADD COLUMN IF NOT EXISTS profile_photo_updated_at TIMESTAMPTZ;
-
-COMMIT;

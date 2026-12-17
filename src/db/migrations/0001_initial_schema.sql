@@ -1,8 +1,7 @@
 -- LID Heart Center Clinic ERP — PostgreSQL Initial Migration (0001)
 -- Enforces relational integrity, check constraints, partial unique indexes,
 -- append-only audit log protection, and Main Admin ownership protection.
-
-BEGIN;
+-- Transaction boundaries are managed atomically by src/db/migrationRunner.ts.
 
 CREATE TABLE IF NOT EXISTS clinic_settings (
   id SERIAL PRIMARY KEY,
@@ -428,5 +427,3 @@ CREATE INDEX IF NOT EXISTS idx_expenses_status ON expenses (status);
 CREATE INDEX IF NOT EXISTS idx_audit_module ON audit_logs (module);
 CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs (timestamp);
 CREATE INDEX IF NOT EXISTS idx_audit_record ON audit_logs (record_id);
-
-COMMIT;

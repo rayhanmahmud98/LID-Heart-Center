@@ -1,6 +1,5 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import type { Pool, PoolClient } from 'pg';
+import { runPostgresMigrations } from '../../db/migrationRunner.ts';
 import { getPostgresPool } from '../../db/pool.ts';
 import { computeSha256 } from '../crypto.ts';
 import {
@@ -71,41 +70,54 @@ export class PostgresRepository implements IClinicRepository {
       return this.initPromise;
     }
 
+    let initStep = 'connect';
     this.initPromise = (async () => {
       const client = await this.pool.connect();
       let locked = false;
+      let releaseError: Error | undefined;
       try {
+        initStep = 'advisory_lock';
         await client.query("SELECT pg_advisory_lock(hashtext('lid_erp_init'))");
         locked = true;
-        const migrationFiles = [
-          '0001_initial_schema.sql',
-          '0002_service_expansion.sql',
-          '0003_user_profile_fields.sql',
-        ];
-        for (const file of migrationFiles) {
-          const migrationPath = path.resolve(process.cwd(), 'src/db/migrations', file);
-          if (fs.existsSync(migrationPath)) {
-            const sql = fs.readFileSync(migrationPath, 'utf8');
-            await client.query(sql);
-          }
-        }
+        await runPostgresMigrations(client, {
+          onStep: (step) => {
+            initStep = step;
+          },
+        });
+        initStep = 'check_clinic_settings';
         const { rows } = await client.query('SELECT COUNT(*)::int AS cnt FROM clinic_settings');
         if (rows[0].cnt === 0) {
+          initStep = 'seed_initial_dataset';
           const initial = buildInitialDataset();
           await this.seedDatasetWithClient(client, initial);
         }
         this.initialized = true;
-      } finally {
-        if (locked) {
-          await client.query("SELECT pg_advisory_unlock(hashtext('lid_erp_init'))").catch(() => {});
+      } catch (err) {
+        if ((err as { _connectionCompromised?: boolean } | null)?._connectionCompromised) {
+          releaseError = err instanceof Error ? err : new Error(String(err));
         }
-        client.release();
+        throw err;
+      } finally {
+        if (locked && !releaseError) {
+          await client.query("SELECT pg_advisory_unlock(hashtext('lid_erp_init'))").catch((unlockErr) => {
+            console.error(
+              'PostgreSQL advisory unlock failed:',
+              unlockErr instanceof Error ? unlockErr.stack ?? unlockErr.message : unlockErr,
+            );
+            releaseError = unlockErr instanceof Error ? unlockErr : new Error(String(unlockErr));
+          });
+        }
+        client.release(releaseError);
       }
     })();
 
     try {
       await this.initPromise;
     } catch (err) {
+      console.error(
+        `PostgreSQL initialization failed during step "${initStep}":`,
+        err instanceof Error ? err.stack ?? err.message : err,
+      );
       this.initPromise = null;
       throw err;
     }
@@ -828,7 +840,12 @@ export class PostgresRepository implements IClinicRepository {
         environmentMode: envMode,
         notice: 'Connected to PostgreSQL.',
       };
-    } catch {
+    } catch (err) {
+      console.error(
+        'PostgreSQL connection/initialization failed:',
+        err instanceof Error ? err.stack ?? err.message : err,
+      );
+
       return {
         mode: 'postgresql',
         postgresConfigured: true,
