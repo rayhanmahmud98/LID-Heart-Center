@@ -3,7 +3,12 @@ import { runPostgresMigrations } from '../../db/migrationRunner.ts';
 import { getPostgresPool } from '../../db/pool.ts';
 import { computeSha256 } from '../crypto.ts';
 import {
-  buildInitialDataset,
+  PRODUCTION_DB_UNAVAILABLE_MESSAGE,
+  isProductionRuntime,
+  resolveRuntimeEnvironment,
+} from '../env.ts';
+import {
+  buildProductionDataset,
   upcastBackupSnapshot,
   type ErpDataset,
   type StoredUserRecord,
@@ -11,6 +16,7 @@ import {
 import { calculatePaymentDeadlineDate } from '../../shared/eecpRules.ts';
 import { normalizePermissions, toCanonicalRole } from '../../shared/rbac.ts';
 import type {
+  AccountRecoveryEventRecord,
   Appointment,
   AuditLog,
   BackupRecord,
@@ -24,10 +30,13 @@ import type {
   EecpMachine,
   EecpSession,
   EecpTreatment,
+  EmailVerificationOtpRecord,
   Expense,
   ExpenseCategoryRecord,
   InstallmentPlan,
   MfsProvider,
+  OtpPurpose,
+  PasswordResetTokenRecord,
   Patient,
   Payment,
   Refund,
@@ -88,7 +97,7 @@ export class PostgresRepository implements IClinicRepository {
         const { rows } = await client.query('SELECT COUNT(*)::int AS cnt FROM clinic_settings');
         if (rows[0].cnt === 0) {
           initStep = 'seed_initial_dataset';
-          const initial = buildInitialDataset();
+          const initial = buildProductionDataset();
           await this.seedDatasetWithClient(client, initial);
         }
         this.initialized = true;
@@ -130,8 +139,7 @@ export class PostgresRepository implements IClinicRepository {
   ): Promise<void> {
     const data = upcastBackupSnapshot(rawData);
     const s = data.settings;
-    const enforcedMode =
-      process.env['ERP_ENV_MODE'] === 'production' ? 'production' : s.environmentMode;
+    const enforcedMode = isProductionRuntime() ? 'production' : s.environmentMode;
 
     if (!options.skipSettings) {
       await client.query(
@@ -178,9 +186,10 @@ export class PostgresRepository implements IClinicRepository {
            id, user_code, name, email, phone, password_hash, role, legacy_role, permissions,
            is_main_admin, status, date_of_birth, gender, address, area_location,
            emergency_contact_name, emergency_contact_phone, profile_photo_path,
-           profile_photo_mime, profile_photo_updated_at, last_login, created_at
+           profile_photo_mime, profile_photo_updated_at, must_change_password, email_verified_at,
+           last_login, created_at
          )
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
          ON CONFLICT (id) DO UPDATE SET
            name=EXCLUDED.name, email=EXCLUDED.email, phone=EXCLUDED.phone,
            password_hash=EXCLUDED.password_hash, permissions=EXCLUDED.permissions,
@@ -194,6 +203,8 @@ export class PostgresRepository implements IClinicRepository {
            profile_photo_path=EXCLUDED.profile_photo_path,
            profile_photo_mime=EXCLUDED.profile_photo_mime,
            profile_photo_updated_at=EXCLUDED.profile_photo_updated_at,
+           must_change_password=EXCLUDED.must_change_password,
+           email_verified_at=EXCLUDED.email_verified_at,
            status=CASE WHEN users.is_main_admin THEN users.status ELSE EXCLUDED.status END,
            role=CASE WHEN users.is_main_admin THEN users.role ELSE EXCLUDED.role END,
            last_login=EXCLUDED.last_login, updated_at=NOW()`,
@@ -218,6 +229,8 @@ export class PostgresRepository implements IClinicRepository {
           u.profilePhotoPath ?? null,
           u.profilePhotoMime ?? null,
           u.profilePhotoUpdatedAt ?? null,
+          Boolean(u.mustChangePassword),
+          u.emailVerifiedAt ?? null,
           u.lastLogin,
           u.createdAt,
         ],
@@ -826,19 +839,24 @@ export class PostgresRepository implements IClinicRepository {
   }
 
   async getStorageStatus(): Promise<StorageStatus> {
+    const runtimeEnvironment = resolveRuntimeEnvironment();
     try {
       await this.ensureInitialized();
       const res = await this.pool.query('SELECT environment_mode FROM clinic_settings LIMIT 1');
       const envMode =
-        process.env['ERP_ENV_MODE'] === 'production' || res.rows[0]?.environment_mode === 'production'
+        runtimeEnvironment === 'production' || res.rows[0]?.environment_mode === 'production'
           ? 'production'
           : 'demo';
       return {
         mode: 'postgresql',
         postgresConfigured: true,
         postgresConnected: true,
+        runtimeEnvironment,
         environmentMode: envMode,
-        notice: 'Connected to PostgreSQL.',
+        notice:
+          runtimeEnvironment === 'production'
+            ? 'Connected to PostgreSQL.'
+            : `Connected to PostgreSQL (${runtimeEnvironment} environment).`,
       };
     } catch (err) {
       console.error(
@@ -850,8 +868,12 @@ export class PostgresRepository implements IClinicRepository {
         mode: 'postgresql',
         postgresConfigured: true,
         postgresConnected: false,
-        environmentMode: 'production',
-        notice: 'PostgreSQL is configured but currently unreachable.',
+        runtimeEnvironment,
+        environmentMode: runtimeEnvironment === 'production' ? 'production' : 'demo',
+        notice:
+          runtimeEnvironment === 'production'
+            ? PRODUCTION_DB_UNAVAILABLE_MESSAGE
+            : 'PostgreSQL is configured but currently unreachable.',
       };
     }
   }
@@ -897,6 +919,8 @@ export class PostgresRepository implements IClinicRepository {
       profilePhotoPath: (r.profile_photo_path as string | null) ?? null,
       profilePhotoMime: (r.profile_photo_mime as string | null) ?? null,
       profilePhotoUpdatedAt: r.profile_photo_updated_at ? toIso(r.profile_photo_updated_at) : null,
+      mustChangePassword: Boolean(r.must_change_password),
+      emailVerifiedAt: r.email_verified_at ? toIso(r.email_verified_at) : null,
       createdAt: toIso(r.created_at),
       lastLogin: r.last_login ? toIso(r.last_login) : null,
     };
@@ -933,13 +957,11 @@ export class PostgresRepository implements IClinicRepository {
           enforceDuplicateTrxIdCheck: r.enforce_duplicate_trx_id_check,
           requireFollowUpReminderAlerts: r.require_follow_up_reminder_alerts,
           backupRetentionDays: r.backup_retention_days,
-          environmentMode:
-            process.env['ERP_ENV_MODE'] === 'production' ? 'production' : r.environment_mode,
+          environmentMode: isProductionRuntime() ? 'production' : r.environment_mode,
         };
       },
       updateSettings: async (next) => {
-        const enforcedMode =
-          process.env['ERP_ENV_MODE'] === 'production' ? 'production' : next.environmentMode;
+        const enforcedMode = isProductionRuntime() ? 'production' : next.environmentMode;
         await client.query(
           `UPDATE clinic_settings SET
             clinic_name=$1, address=$2, phone=$3, email=$4, operating_hours_start=$5,
@@ -985,6 +1007,9 @@ export class PostgresRepository implements IClinicRepository {
       setMainAdminClaimed: async () => {
         // Reflected automatically by password_hash presence in users table
       },
+      acquireSuperAdminSetupLock: async () => {
+        await client.query("SELECT pg_advisory_xact_lock(hashtext('lid_super_admin_setup'))");
+      },
 
       listUsers: async () => {
         const { rows } = await client.query('SELECT * FROM users ORDER BY created_at ASC');
@@ -1008,9 +1033,10 @@ export class PostgresRepository implements IClinicRepository {
              id, user_code, name, email, phone, password_hash, role, legacy_role, permissions,
              is_main_admin, status, date_of_birth, gender, address, area_location,
              emergency_contact_name, emergency_contact_phone, profile_photo_path,
-             profile_photo_mime, profile_photo_updated_at, last_login, created_at
+             profile_photo_mime, profile_photo_updated_at, must_change_password, email_verified_at,
+             last_login, created_at
            )
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
           [
             u.id,
             u.userCode,
@@ -1032,6 +1058,8 @@ export class PostgresRepository implements IClinicRepository {
             u.profilePhotoPath ?? null,
             u.profilePhotoMime ?? null,
             u.profilePhotoUpdatedAt ?? null,
+            Boolean(u.mustChangePassword),
+            u.emailVerifiedAt ?? null,
             u.lastLogin,
             u.createdAt,
           ],
@@ -1047,7 +1075,8 @@ export class PostgresRepository implements IClinicRepository {
              date_of_birth=$10, gender=$11, address=$12, area_location=$13,
              emergency_contact_name=$14, emergency_contact_phone=$15,
              profile_photo_path=$16, profile_photo_mime=$17, profile_photo_updated_at=$18,
-             last_login=$19, updated_at=NOW()
+             must_change_password=$19, email_verified_at=$20,
+             last_login=$21, updated_at=NOW()
            WHERE id=$1`,
           [
             u.id,
@@ -1068,6 +1097,8 @@ export class PostgresRepository implements IClinicRepository {
             u.profilePhotoPath ?? null,
             u.profilePhotoMime ?? null,
             u.profilePhotoUpdatedAt ?? null,
+            Boolean(u.mustChangePassword),
+            u.emailVerifiedAt ?? null,
             u.lastLogin,
           ],
         );
@@ -3360,6 +3391,175 @@ export class PostgresRepository implements IClinicRepository {
       updateBackupStatus: async (id, status) => {
         await client.query('UPDATE backups SET status=$2 WHERE id=$1', [id, status]);
       },
+
+      revokeUserSessions: async (userId) => {
+        await client.query(
+          'UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL',
+          [userId],
+        );
+      },
+
+      findLatestOtpForEmail: async (email: string, purpose: OtpPurpose): Promise<EmailVerificationOtpRecord | null> => {
+        const { rows } = await client.query(
+          `SELECT * FROM email_verification_otps
+           WHERE LOWER(email) = LOWER($1) AND purpose = $2
+           ORDER BY created_at DESC
+           LIMIT 1
+           FOR UPDATE`,
+          [email.trim().toLowerCase(), purpose],
+        );
+        const r = rows[0];
+        if (!r) return null;
+        return {
+          id: String(r.id),
+          purpose: r.purpose as OtpPurpose,
+          email: String(r.email),
+          userId: (r.user_id as string | null) ?? null,
+          pendingName: (r.pending_name as string | null) ?? null,
+          pendingPhone: (r.pending_phone as string | null) ?? null,
+          pendingPasswordHash: (r.pending_password_hash as string | null) ?? null,
+          otpHash: String(r.otp_hash),
+          attempts: Number(r.attempts),
+          maxAttempts: Number(r.max_attempts),
+          expiresAt: toIso(r.expires_at),
+          consumedAt: r.consumed_at ? toIso(r.consumed_at) : null,
+          invalidatedAt: r.invalidated_at ? toIso(r.invalidated_at) : null,
+          resendAvailableAt: toIso(r.resend_available_at),
+          requestedIp: String(r.requested_ip ?? ''),
+          createdAt: toIso(r.created_at),
+        };
+      },
+      invalidateActiveOtps: async (email: string, purpose: OtpPurpose, nowIso: string) => {
+        await client.query(
+          `UPDATE email_verification_otps
+           SET invalidated_at = $3
+           WHERE LOWER(email) = LOWER($1)
+             AND purpose = $2
+             AND consumed_at IS NULL
+             AND invalidated_at IS NULL`,
+          [email.trim().toLowerCase(), purpose, nowIso],
+        );
+      },
+      insertEmailOtp: async (otp) => {
+        await client.query(
+          `INSERT INTO email_verification_otps (
+             id, purpose, email, user_id, pending_name, pending_phone, pending_password_hash,
+             otp_hash, attempts, max_attempts, expires_at, consumed_at, invalidated_at,
+             resend_available_at, requested_ip, created_at
+           )
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+          [
+            otp.id,
+            otp.purpose,
+            otp.email.trim().toLowerCase(),
+            otp.userId,
+            otp.pendingName,
+            otp.pendingPhone,
+            otp.pendingPasswordHash,
+            otp.otpHash,
+            otp.attempts,
+            otp.maxAttempts,
+            otp.expiresAt,
+            otp.consumedAt,
+            otp.invalidatedAt,
+            otp.resendAvailableAt,
+            otp.requestedIp,
+            otp.createdAt,
+          ],
+        );
+      },
+      updateEmailOtp: async (otp) => {
+        await client.query(
+          `UPDATE email_verification_otps
+           SET attempts=$2, consumed_at=$3, invalidated_at=$4
+           WHERE id=$1`,
+          [otp.id, otp.attempts, otp.consumedAt, otp.invalidatedAt],
+        );
+      },
+
+      insertPasswordResetToken: async (token) => {
+        await client.query(
+          `INSERT INTO password_reset_tokens (
+             id, user_id, token_hash, purpose, expires_at, used_at, requested_ip, created_at
+           )
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [
+            token.id,
+            token.userId,
+            token.tokenHash,
+            token.purpose,
+            token.expiresAt,
+            token.usedAt,
+            token.requestedIp,
+            token.createdAt,
+          ],
+        );
+      },
+      findPasswordResetTokenByHash: async (tokenHash): Promise<PasswordResetTokenRecord | null> => {
+        const { rows } = await client.query(
+          'SELECT * FROM password_reset_tokens WHERE token_hash = $1 LIMIT 1 FOR UPDATE',
+          [tokenHash],
+        );
+        const r = rows[0];
+        if (!r) return null;
+        return {
+          id: String(r.id),
+          userId: String(r.user_id),
+          tokenHash: String(r.token_hash),
+          purpose: r.purpose as PasswordResetTokenRecord['purpose'],
+          expiresAt: toIso(r.expires_at),
+          usedAt: r.used_at ? toIso(r.used_at) : null,
+          requestedIp: String(r.requested_ip ?? ''),
+          createdAt: toIso(r.created_at),
+        };
+      },
+      markPasswordResetTokenUsed: async (id, usedAtIso) => {
+        await client.query('UPDATE password_reset_tokens SET used_at = $2 WHERE id = $1', [
+          id,
+          usedAtIso,
+        ]);
+      },
+      invalidateActiveResetTokensForUser: async (userId, usedAtIso) => {
+        await client.query(
+          'UPDATE password_reset_tokens SET used_at = $2 WHERE user_id = $1 AND used_at IS NULL',
+          [userId, usedAtIso],
+        );
+      },
+
+      insertRecoveryEvent: async (event) => {
+        await client.query(
+          `INSERT INTO account_recovery_events (
+             id, user_id, email, event_type, success, ip_address, reason, created_at
+           )
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [
+            event.id,
+            event.userId,
+            event.email.trim().toLowerCase(),
+            event.eventType,
+            event.success,
+            event.ipAddress,
+            event.reason,
+            event.createdAt,
+          ],
+        );
+      },
+      listRecoveryEvents: async (limit = 200): Promise<AccountRecoveryEventRecord[]> => {
+        const { rows } = await client.query(
+          'SELECT * FROM account_recovery_events ORDER BY created_at DESC LIMIT $1',
+          [Math.min(Math.max(1, limit), 1000)],
+        );
+        return rows.map((r) => ({
+          id: String(r.id),
+          userId: (r.user_id as string | null) ?? null,
+          email: String(r.email),
+          eventType: String(r.event_type),
+          success: Boolean(r.success),
+          ipAddress: String(r.ip_address ?? ''),
+          reason: String(r.reason ?? ''),
+          createdAt: toIso(r.created_at),
+        }));
+      },
     };
   }
 
@@ -3379,7 +3579,8 @@ export class PostgresRepository implements IClinicRepository {
     const { rows } = await this.pool.query(
       `SELECT s.*, u.id AS u_id, u.user_code, u.name, u.email, u.phone, u.password_hash, u.role, u.legacy_role, u.permissions, u.is_main_admin, u.status,
               u.date_of_birth, u.gender, u.address, u.area_location, u.emergency_contact_name, u.emergency_contact_phone,
-              u.profile_photo_path, u.profile_photo_mime, u.profile_photo_updated_at, u.last_login, u.created_at AS u_created_at
+              u.profile_photo_path, u.profile_photo_mime, u.profile_photo_updated_at, u.must_change_password, u.email_verified_at,
+              u.last_login, u.created_at AS u_created_at
        FROM user_sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW() AND u.status = 'Active'
@@ -3422,6 +3623,8 @@ export class PostgresRepository implements IClinicRepository {
         profilePhotoPath: (r.profile_photo_path as string | null) ?? null,
         profilePhotoMime: (r.profile_photo_mime as string | null) ?? null,
         profilePhotoUpdatedAt: r.profile_photo_updated_at ? toIso(r.profile_photo_updated_at) : null,
+        mustChangePassword: Boolean(r.must_change_password),
+        emailVerifiedAt: r.email_verified_at ? toIso(r.email_verified_at) : null,
         createdAt: toIso(r.u_created_at),
         lastLogin: r.last_login ? toIso(r.last_login) : null,
       },
@@ -3447,12 +3650,6 @@ export class PostgresRepository implements IClinicRepository {
     await this.withTransaction(async (tx) => {
       await tx.insertAuditLog(log);
     });
-  }
-
-  async resetDemoData(): Promise<void> {
-    throw new Error(
-      'PostgreSQL demo reset requires running the database reset migration explicitly in demo environment.',
-    );
   }
 
   async exportBackupSnapshot(): Promise<ErpDataset> {
@@ -3550,8 +3747,7 @@ export class PostgresRepository implements IClinicRepository {
       );
 
       const s = snapshot.settings;
-      const enforcedMode =
-        process.env['ERP_ENV_MODE'] === 'production' ? 'production' : s.environmentMode;
+      const enforcedMode = isProductionRuntime() ? 'production' : s.environmentMode;
       await client.query(
         `UPDATE clinic_settings SET
           clinic_name=$1, address=$2, phone=$3, email=$4, operating_hours_start=$5,

@@ -250,6 +250,34 @@ export const MIGRATION_DEFINITIONS: readonly MigrationDefinition[] = [
       triggers: [],
     },
   },
+  {
+    filename: '0004_auth_security_upgrade.sql',
+    expectedSchema: {
+      tables: [
+        'email_verification_otps',
+        'password_reset_tokens',
+        'account_recovery_events',
+      ],
+      columns: [
+        ['users', 'must_change_password'],
+        ['users', 'email_verified_at'],
+      ],
+      constraints: [
+        ['email_verification_otps', 'chk_email_otp_purpose'],
+        ['email_verification_otps', 'chk_email_otp_attempts'],
+        ['password_reset_tokens', 'chk_password_reset_purpose'],
+      ],
+      indexes: [
+        'idx_email_otp_email_purpose',
+        'idx_email_otp_expires',
+        'idx_password_reset_user',
+        'idx_password_reset_expires',
+        'idx_recovery_events_email',
+        'idx_recovery_events_created',
+      ],
+      triggers: [],
+    },
+  },
 ];
 
 /**

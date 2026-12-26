@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { computeSha256 } from '../crypto.ts';
+import { isProductionRuntime, resolveRuntimeEnvironment } from '../env.ts';
 import {
-  buildDemoDataset,
   buildInitialDataset,
   upcastBackupSnapshot,
   type ErpDataset,
@@ -9,6 +9,7 @@ import {
 } from '../seed/demoData.ts';
 import { calculatePaymentDeadlineDate } from '../../shared/eecpRules.ts';
 import type {
+  AccountRecoveryEventRecord,
   Appointment,
   AuditLog,
   BackupRecord,
@@ -22,10 +23,13 @@ import type {
   EecpMachine,
   EecpSession,
   EecpTreatment,
+  EmailVerificationOtpRecord,
   Expense,
   ExpenseCategoryRecord,
   InstallmentPlan,
   MfsProvider,
+  OtpPurpose,
+  PasswordResetTokenRecord,
   Patient,
   Payment,
   Refund,
@@ -44,6 +48,9 @@ function clone<T>(obj: T): T {
 export class MemoryPreviewRepository implements IClinicRepository {
   private data: ErpDataset;
   private sessions: SessionRecord[] = [];
+  private emailOtps: EmailVerificationOtpRecord[] = [];
+  private resetTokens: PasswordResetTokenRecord[] = [];
+  private recoveryEvents: AccountRecoveryEventRecord[] = [];
   private backupSnapshots = new Map<string, ErpDataset>();
   private lockQueue: Promise<void> = Promise.resolve();
 
@@ -55,19 +62,24 @@ export class MemoryPreviewRepository implements IClinicRepository {
   }
 
   private effectiveEnvMode(): 'demo' | 'production' {
-    return process.env['ERP_ENV_MODE'] === 'production'
-      ? 'production'
-      : this.data.settings.environmentMode;
+    return isProductionRuntime() ? 'production' : 'demo';
   }
 
   async getStorageStatus(): Promise<StorageStatus> {
+    const runtimeEnvironment = resolveRuntimeEnvironment();
+    const notice =
+      runtimeEnvironment === 'preview'
+        ? 'Google AI Studio preview mode is active. Temporary preview memory storage is used and resets after server restart. No PostgreSQL credentials are required in preview and no production data is exposed.'
+        : runtimeEnvironment === 'development'
+          ? 'Local development storage is active because PostgreSQL is not configured. Temporary data resets on server restart.'
+          : 'Production database unavailable. Contact your system administrator.';
     return {
       mode: 'memory-preview',
       postgresConfigured: false,
       postgresConnected: false,
+      runtimeEnvironment,
       environmentMode: this.effectiveEnvMode(),
-      notice:
-        'Preview Sandbox Mode: PostgreSQL environment variables (DATABASE_URL, PGHOST/PGUSER/..., or SQL_*) are not configured. Running in ephemeral server memory; data resets on server restart.',
+      notice,
     };
   }
 
@@ -97,14 +109,14 @@ export class MemoryPreviewRepository implements IClinicRepository {
     return {
       getSettings: async () => {
         const s = clone(state.settings);
-        if (process.env['ERP_ENV_MODE'] === 'production') {
+        if (isProductionRuntime()) {
           s.environmentMode = 'production';
         }
         return s;
       },
       updateSettings: async (next) => {
         state.settings = clone(next);
-        if (process.env['ERP_ENV_MODE'] === 'production') {
+        if (isProductionRuntime()) {
           state.settings.environmentMode = 'production';
         }
         return clone(state.settings);
@@ -112,6 +124,9 @@ export class MemoryPreviewRepository implements IClinicRepository {
       isMainAdminClaimed: async () => state.mainAdminClaimed,
       setMainAdminClaimed: async (claimed) => {
         state.mainAdminClaimed = claimed;
+      },
+      acquireSuperAdminSetupLock: async () => {
+        // MemoryPreviewRepository.withTransaction is already strictly serialized via lockQueue.
       },
 
       listUsers: async () => clone(state.users),
@@ -663,6 +678,68 @@ export class MemoryPreviewRepository implements IClinicRepository {
         const b = state.backups.find((x) => x.id === id);
         if (b) b.status = status;
       },
+
+      revokeUserSessions: async (userId) => {
+        const now = new Date().toISOString();
+        for (const s of this.sessions) {
+          if (s.userId === userId && !s.revokedAt) {
+            s.revokedAt = now;
+          }
+        }
+      },
+
+      findLatestOtpForEmail: async (email: string, purpose: OtpPurpose) => {
+        const normalized = email.trim().toLowerCase();
+        const matches = this.emailOtps
+          .filter((o) => o.email.toLowerCase() === normalized && o.purpose === purpose)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        return matches[0] ? clone(matches[0]) : null;
+      },
+      invalidateActiveOtps: async (email: string, purpose: OtpPurpose, nowIso: string) => {
+        const normalized = email.trim().toLowerCase();
+        for (const o of this.emailOtps) {
+          if (
+            o.email.toLowerCase() === normalized &&
+            o.purpose === purpose &&
+            !o.consumedAt &&
+            !o.invalidatedAt
+          ) {
+            o.invalidatedAt = nowIso;
+          }
+        }
+      },
+      insertEmailOtp: async (otp) => {
+        this.emailOtps.push(clone({ ...otp, email: otp.email.trim().toLowerCase() }));
+      },
+      updateEmailOtp: async (otp) => {
+        const idx = this.emailOtps.findIndex((o) => o.id === otp.id);
+        if (idx === -1) throw new Error('Verification record not found.');
+        this.emailOtps[idx] = clone({ ...otp, email: otp.email.trim().toLowerCase() });
+      },
+
+      insertPasswordResetToken: async (token) => {
+        this.resetTokens.push(clone(token));
+      },
+      findPasswordResetTokenByHash: async (tokenHash) => {
+        const found = this.resetTokens.find((t) => t.tokenHash === tokenHash);
+        return found ? clone(found) : null;
+      },
+      markPasswordResetTokenUsed: async (id, usedAtIso) => {
+        const found = this.resetTokens.find((t) => t.id === id);
+        if (found) found.usedAt = usedAtIso;
+      },
+      invalidateActiveResetTokensForUser: async (userId, usedAtIso) => {
+        for (const t of this.resetTokens) {
+          if (t.userId === userId && !t.usedAt) {
+            t.usedAt = usedAtIso;
+          }
+        }
+      },
+
+      insertRecoveryEvent: async (event) => {
+        this.recoveryEvents.unshift(clone({ ...event, email: event.email.trim().toLowerCase() }));
+      },
+      listRecoveryEvents: async (limit = 200) => clone(this.recoveryEvents.slice(0, limit)),
     };
   }
 
@@ -700,40 +777,6 @@ export class MemoryPreviewRepository implements IClinicRepository {
   async appendAuditLog(log: AuditLog): Promise<void> {
     await this.withTransaction(async (tx) => {
       await tx.insertAuditLog(log);
-    });
-  }
-
-  async resetDemoData(actor: { id: string; name: string; role: string; ip: string }): Promise<void> {
-    await this.withTransaction(async (tx) => {
-      const settings = await tx.getSettings();
-      if (settings.environmentMode === 'production') {
-        throw new Error('Demo reset is disabled in production mode.');
-      }
-      this.data = buildDemoDataset();
-      const activeIds = new Set(this.data.users.filter((u) => u.status === 'Active').map((u) => u.id));
-      this.sessions = this.sessions.filter((s) => activeIds.has(s.userId));
-      this.backupSnapshots.clear();
-      if (this.data.backups.length > 0) {
-        this.backupSnapshots.set(this.data.backups[0].id, clone(this.data));
-      }
-      this.data.auditLogs.unshift({
-        id: `aud-${crypto.randomUUID().slice(0, 8)}`,
-        auditCode: `AUD-${String(this.data.auditLogs.length + 1).padStart(5, '0')}`,
-        timestamp: new Date().toISOString(),
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
-        action: 'DEMO_RESET',
-        module: 'Settings',
-        recordType: 'System',
-        recordId: 'demo_dataset',
-        description: 'Reset demo dataset back to initial Chattogram clinic baseline.',
-        previousValues: null,
-        newValues: { patients: this.data.patients.length },
-        success: true,
-        reason: 'Authorized demo reset',
-        ipAddress: actor.ip,
-      });
     });
   }
 

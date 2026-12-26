@@ -10,6 +10,8 @@ import {
   Cpu,
   CreditCard,
   DoorOpen,
+  Eye,
+  EyeOff,
   FileText,
   FolderCog,
   HeartPulse,
@@ -117,7 +119,7 @@ const NAV_GROUPS: Array<{ heading: string; items: NavItem[] }> = [
       {
         to: '/settings',
         label: 'Settings & Backup',
-        anyPermissions: ['settings.manage', 'backup.manage', 'demo.reset'],
+        anyPermissions: ['settings.manage', 'backup.manage'],
         icon: Settings,
       },
     ],
@@ -154,6 +156,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [showPwModal, setShowPwModal] = useState(false);
   const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [showPw, setShowPw] = useState({ current: false, next: false, confirm: false });
   const [pwError, setPwError] = useState('');
   const [pwBusy, setPwBusy] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -199,6 +202,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       await changePassword(pwForm.currentPassword, pwForm.newPassword, pwForm.confirmPassword);
       setShowPwModal(false);
       setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setShowPw({ current: false, next: false, confirm: false });
     } catch (err) {
       setPwError(err instanceof Error ? err.message : 'Unable to update password.');
     } finally {
@@ -437,18 +441,36 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        {storageStatus?.mode === 'memory-preview' && (
-          <div className="bg-amber-50 border-b border-amber-200 px-4 lg:px-6 py-2 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2 no-print">
-            <span>
-              <strong>Preview Sandbox Mode:</strong> PostgreSQL is not connected in this container; data is stored in ephemeral server memory and resets on restart.
-            </span>
-            {can('settings.manage') && (
-              <NavLink to="/settings" className="font-semibold underline hover:text-amber-950 whitespace-nowrap">
-                View Database Setup
-              </NavLink>
-            )}
-          </div>
-        )}
+        {storageStatus?.runtimeEnvironment === 'preview' &&
+          storageStatus.mode === 'memory-preview' && (
+            <div className="bg-slate-100 border-b border-slate-200 px-4 lg:px-6 py-2 text-xs text-slate-800 flex flex-wrap items-center justify-between gap-2 no-print">
+              <span>
+                <strong>Environment: PREVIEW</strong> · <strong>Storage: Temporary Preview Memory</strong> — Preview data resets after server restart. No PostgreSQL credentials are required.
+              </span>
+            </div>
+          )}
+
+        {storageStatus?.runtimeEnvironment === 'development' &&
+          storageStatus.mode === 'memory-preview' && (
+            <div className="bg-amber-50 border-b border-amber-200 px-4 lg:px-6 py-2 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2 no-print">
+              <span>
+                <strong>Environment: DEVELOPMENT</strong> · <strong>Storage: Local Development Storage</strong> — Temporary in-memory storage is active and resets on restart.
+              </span>
+              {can('settings.manage') && (
+                <NavLink to="/settings" className="font-semibold underline hover:text-amber-950 whitespace-nowrap">
+                  View Database Setup
+                </NavLink>
+              )}
+            </div>
+          )}
+
+        {storageStatus?.runtimeEnvironment === 'production' &&
+          storageStatus.mode === 'postgresql' &&
+          !storageStatus.postgresConnected && (
+            <div className="bg-red-50 border-b border-red-200 px-4 lg:px-6 py-2 text-xs text-red-900 no-print">
+              <strong>Environment: PRODUCTION</strong> — Production database unavailable. Contact your system administrator.
+            </div>
+          )}
 
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">{children}</main>
       </div>
@@ -461,7 +483,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 aria-label="Close password modal"
-                onClick={() => setShowPwModal(false)}
+                onClick={() => {
+                  setShowPwModal(false);
+                  setShowPw({ current: false, next: false, confirm: false });
+                }}
                 className="p-1 text-slate-400 hover:text-slate-700"
               >
                 <X className="w-4 h-4" />
@@ -478,40 +503,85 @@ export function AppShell({ children }: { children: ReactNode }) {
               )}
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Current Password</label>
-                <input
-                  type="password"
-                  required
-                  value={pwForm.currentPassword}
-                  onChange={(e) => setPwForm((f) => ({ ...f, currentPassword: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                />
+                <div className="relative">
+                  <input
+                    type={showPw.current ? 'text' : 'password'}
+                    required
+                    value={pwForm.currentPassword}
+                    onChange={(e) => setPwForm((f) => ({ ...f, currentPassword: e.target.value }))}
+                    className="w-full pl-3 pr-10 py-2 border border-slate-300 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPw.current ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowPw((s) => ({ ...s, current: !s.current }))}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 focus:outline-none focus:text-slate-700"
+                  >
+                    {showPw.current ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">New Password (min 8 chars)</label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={pwForm.newPassword}
-                  onChange={(e) => setPwForm((f) => ({ ...f, newPassword: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                />
+                <div className="relative">
+                  <input
+                    type={showPw.next ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={pwForm.newPassword}
+                    onChange={(e) => setPwForm((f) => ({ ...f, newPassword: e.target.value }))}
+                    className="w-full pl-3 pr-10 py-2 border border-slate-300 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPw.next ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowPw((s) => ({ ...s, next: !s.next }))}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 focus:outline-none focus:text-slate-700"
+                  >
+                    {showPw.next ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Confirm New Password</label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={pwForm.confirmPassword}
-                  onChange={(e) => setPwForm((f) => ({ ...f, confirmPassword: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                />
+                <div className="relative">
+                  <input
+                    type={showPw.confirm ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={pwForm.confirmPassword}
+                    onChange={(e) => setPwForm((f) => ({ ...f, confirmPassword: e.target.value }))}
+                    className="w-full pl-3 pr-10 py-2 border border-slate-300 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPw.confirm ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowPw((s) => ({ ...s, confirm: !s.confirm }))}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 focus:outline-none focus:text-slate-700"
+                  >
+                    {showPw.confirm ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               </div>
               <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setShowPwModal(false)}
+                  onClick={() => {
+                    setShowPwModal(false);
+                    setShowPw({ current: false, next: false, confirm: false });
+                  }}
                   className="px-4 py-2 border border-slate-300 rounded-lg"
                 >
                   Cancel

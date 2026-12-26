@@ -81,8 +81,7 @@ export type PermissionKey =
   | 'reports.export'
   | 'settings.manage'
   | 'backup.manage'
-  | 'audit.view'
-  | 'demo.reset';
+  | 'audit.view';
 
 export interface PermissionGroup {
   id: string;
@@ -198,8 +197,54 @@ export interface UserRecord {
   emergencyContactPhone?: string;
   profilePhotoUrl?: string | null;
   profilePhotoUpdatedAt?: string | null;
+  mustChangePassword?: boolean;
+  emailVerifiedAt?: string | null;
   createdAt: string;
   lastLogin: string | null;
+}
+
+export type OtpPurpose = 'SUPER_ADMIN_SETUP' | 'SUPER_ADMIN_RECOVERY';
+export type PasswordResetPurpose = 'SUPER_ADMIN_RECOVERY';
+
+export interface EmailVerificationOtpRecord {
+  id: string;
+  purpose: OtpPurpose;
+  email: string;
+  userId: string | null;
+  pendingName: string | null;
+  pendingPhone: string | null;
+  pendingPasswordHash: string | null;
+  otpHash: string;
+  attempts: number;
+  maxAttempts: number;
+  expiresAt: string;
+  consumedAt: string | null;
+  invalidatedAt: string | null;
+  resendAvailableAt: string;
+  requestedIp: string;
+  createdAt: string;
+}
+
+export interface PasswordResetTokenRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  purpose: PasswordResetPurpose;
+  expiresAt: string;
+  usedAt: string | null;
+  requestedIp: string;
+  createdAt: string;
+}
+
+export interface AccountRecoveryEventRecord {
+  id: string;
+  userId: string | null;
+  email: string;
+  eventType: string;
+  success: boolean;
+  ipAddress: string;
+  reason: string;
+  createdAt: string;
 }
 
 export interface UserProfileAccountInfo {

@@ -53,8 +53,7 @@ router.get('/', requireAuth, async (req: AuthenticatedRequest, res) => {
     const actor = req.authUser!;
     const canViewSettings =
       hasPermission(actor, 'settings.manage') ||
-      hasPermission(actor, 'backup.manage') ||
-      hasPermission(actor, 'demo.reset');
+      hasPermission(actor, 'backup.manage');
     if (!canViewSettings) {
       await repo.appendAuditLog(
         buildAuditLog({
@@ -274,28 +273,6 @@ router.post('/backups/:id/restore', requireAuth, requirePermission('backup.manag
     res.json({ ok: true, restoredBackup: backup.backupCode });
   } catch (err) {
     res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to restore backup.' });
-  }
-});
-
-router.post('/reset-demo', requireAuth, requirePermission('demo.reset', 'Settings'), async (req: AuthenticatedRequest, res) => {
-  const parsed = confirmSchema.safeParse(req.body);
-  if (!parsed.success || parsed.data.confirmPhrase !== 'RESET DEMO') {
-    res.status(400).json({ error: 'Type "RESET DEMO" to confirm resetting demo data.' });
-    return;
-  }
-
-  const repo = getRepository();
-  const actor = req.authUser!;
-  try {
-    await repo.resetDemoData({
-      id: actor.id,
-      name: actor.name,
-      role: actor.role,
-      ip: getClientIp(req),
-    });
-    res.json({ ok: true });
-  } catch (err) {
-    res.status(403).json({ error: err instanceof Error ? err.message : 'Unable to reset demo data.' });
   }
 });
 

@@ -21,7 +21,12 @@ import serviceEnrollmentsRoutes from './routes/serviceEnrollments.ts';
 import detoxRoutes from './routes/detox.ts';
 import dietCardsRoutes from './routes/dietCards.ts';
 import { csrfProtect } from './middleware/auth.ts';
-import { getRepository } from './store/index.ts';
+import {
+  SERVICE_UNAVAILABLE_MESSAGE,
+  getRepository,
+  isDatabaseUnavailableError,
+  isProductionRuntime,
+} from './store/index.ts';
 
 export function createApiApp(options?: { disableRateLimit?: boolean }) {
   const app = express();
@@ -57,10 +62,26 @@ export function createApiApp(options?: { disableRateLimit?: boolean }) {
     },
   });
 
+  const setupLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: {
+      error: 'Too many setup attempts. Please wait 15 minutes before trying again.',
+    },
+  });
+
   app.get('/api/health', async (_req, res) => {
     const repo = getRepository();
     const storage = await repo.getStorageStatus();
-    res.json({ ok: true, service: 'lid-heart-center-erp', storage });
+    const healthy =
+      storage.mode === 'postgresql' ? storage.postgresConnected : !isProductionRuntime();
+    res.status(healthy ? 200 : 503).json({
+      ok: healthy,
+      service: 'lid-heart-center-erp',
+      storage,
+    });
   });
 
   if (options?.disableRateLimit) {
@@ -68,6 +89,7 @@ export function createApiApp(options?: { disableRateLimit?: boolean }) {
     app.use('/api/auth', profileRoutes);
   } else {
     app.use('/api/auth/change-password', passwordChangeLimiter);
+    app.use('/api/auth/setup', setupLimiter);
     app.use('/api/auth', authLimiter, authRoutes);
     app.use('/api/auth', authLimiter, profileRoutes);
   }
@@ -106,6 +128,10 @@ export function attachErrorHandler(app: express.Express) {
       res: express.Response,
       _next: express.NextFunction,
     ) => {
+      if (isDatabaseUnavailableError(err)) {
+        res.status(503).json({ error: SERVICE_UNAVAILABLE_MESSAGE });
+        return;
+      }
       console.error('Unhandled server error:', err);
       res.status(500).json({ error: 'An internal server error occurred.' });
     },

@@ -7,6 +7,7 @@ import type http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createApiApp } from './app.ts';
 import { hashPassword } from './crypto.ts';
+import { buildDemoDataset } from './seed/demoData.ts';
 import { MemoryPreviewRepository } from './store/memoryStore.ts';
 import { PostgresRepository } from './store/postgresStore.ts';
 import { setRepositoryForTesting } from './store/index.ts';
@@ -17,6 +18,7 @@ import {
   setProfilePhotoStorageForTesting,
   validateUploadedPhotoBuffer,
 } from './storage/profilePhotoStorage.ts';
+
 import {
   detectPrivilegedFieldAttempt,
   evaluatePasswordStrength,
@@ -26,6 +28,9 @@ import {
   normalizeOptionalPhone,
   validateNewPasswordPolicy,
 } from '../shared/profileRules.ts';
+
+const FIXTURE_PASSWORD = 'ProfileTestPassword#2026';
+const FIXTURE_PASSWORD_HASH = hashPassword(FIXTURE_PASSWORD);
 
 // Minimal valid image byte headers for magic-byte + serving tests
 const TINY_PNG_BYTES = Buffer.from(
@@ -48,7 +53,9 @@ interface SessionClient {
 }
 
 async function startTestServer(options: { disableRateLimit?: boolean } = {}) {
-  const repo = new MemoryPreviewRepository();
+  const ds = buildDemoDataset();
+  ds.users = ds.users.map((u) => ({ ...u, passwordHash: FIXTURE_PASSWORD_HASH }));
+  const repo = new MemoryPreviewRepository(ds);
   setRepositoryForTesting(repo);
 
   const tempPhotoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lid-profile-photo-test-'));
@@ -83,15 +90,18 @@ function extractCookies(res: Response): string {
 }
 
 async function demoSignIn(baseUrl: string, userId: string): Promise<SessionClient> {
-  const res = await fetch(`${baseUrl}/api/auth/demo-login`, {
+  const ds = buildDemoDataset();
+  const target = ds.users.find((u) => u.id === userId);
+  assert.ok(target, `Fixture user ${userId} not found`);
+  const res = await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
     },
-    body: JSON.stringify({ userId }),
+    body: JSON.stringify({ email: target.email, password: FIXTURE_PASSWORD }),
   });
-  assert.equal(res.status, 200, `Demo login failed for ${userId}`);
+  assert.equal(res.status, 200, `Login failed for ${userId}`);
   const data = (await res.json()) as { user: Record<string, unknown>; csrfToken: string };
   return {
     cookieHeader: extractCookies(res),
@@ -343,13 +353,18 @@ test('Email and phone update immediately without verification, keep session vali
   const { repo, baseUrl, cleanup } = await startTestServer();
   try {
     // Give seeded employee an active password so we can verify immediate login with the new email
+    let empEmail = '';
     await repo.withTransaction(async (tx) => {
       const emp = await tx.findUserById('usr-rec-1');
       assert.ok(emp);
+      empEmail = emp.email;
       await tx.updateUser({ ...emp, passwordHash: hashPassword('Reception#2026') });
     });
 
-    const employee = await demoSignIn(baseUrl, 'usr-rec-1');
+    const loginRes = await passwordSignIn(baseUrl, empEmail, 'Reception#2026');
+    assert.equal(loginRes.status, 200);
+    assert.ok(loginRes.client);
+    const employee = loginRes.client;
     const oldEmail = String(employee.user.email);
     const newEmail = 'sadia.updated@lidheartcenter.com';
 
@@ -836,10 +851,12 @@ test('Migration 0003 and PostgresRepository stay aligned on all 9 self-service p
 
   const updateCall = executedSql.find((q) => /UPDATE users SET/i.test(q.text));
   assert.ok(updateCall, 'Expected UPDATE users query');
-  assert.equal(updateCall.params?.length, 19);
+  assert.equal(updateCall.params?.length, 21);
   assert.equal(updateCall.params?.[0], 'usr-rec-1');
   assert.equal(updateCall.params?.[9], '1996-05-12');
   assert.equal(updateCall.params?.[10], 'Female');
   assert.equal(updateCall.params?.[15], 'usr-rec-1_abc123.png');
   assert.equal(updateCall.params?.[17], '2026-05-01T10:00:00.000Z');
+  assert.equal(updateCall.params?.[18], false);
+  assert.equal(updateCall.params?.[19], null);
 });

@@ -1,15 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { KeyRound, Lock, Plus, ShieldAlert, ShieldCheck, UserX, X } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Lock, Plus, ShieldAlert, ShieldCheck, UserX, X } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
   ASSIGNABLE_ROLES,
+  canResetUserPassword,
   isSuperAdmin as checkIsSuperAdmin,
   PERMISSION_GROUPS,
   ROLE_LABELS,
   SUPER_ADMIN_ONLY_PERMISSIONS,
   toCanonicalRole,
 } from '../shared/rbac.ts';
+import { evaluatePasswordStrength, validateNewPasswordPolicy } from '../shared/profileRules.ts';
 import type {
   AccountStatus,
   AuditLog,
@@ -42,6 +44,10 @@ export function AdminPage() {
   const [editPerms, setEditPerms] = useState<PermissionKey[]>([]);
   const [resetTarget, setResetTarget] = useState<UserRecord | null>(null);
   const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showCreatePassword, setShowCreatePassword] = useState(false);
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [showConfirmResetPassword, setShowConfirmResetPassword] = useState(false);
 
   const [createForm, setCreateForm] = useState({
     name: '',
@@ -78,6 +84,7 @@ export function AdminPage() {
         body: JSON.stringify(createForm),
       });
       setShowCreateModal(false);
+      setShowCreatePassword(false);
       setModalError('');
       setCreateForm({ name: '', email: '', phone: '', role: 'EMPLOYEE', password: '' });
       setFeedback(`Created user ${res.user.name} (${ROLE_LABELS[toCanonicalRole(res.user.role)]}).`);
@@ -140,15 +147,29 @@ export function AdminPage() {
     e.preventDefault();
     if (!resetTarget) return;
     setModalError('');
+    const policyError = validateNewPasswordPolicy(newPassword);
+    if (policyError) {
+      setModalError(policyError);
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setModalError('New password and confirmation password do not match.');
+      return;
+    }
     try {
       await apiFetch(`/api/admin/users/${resetTarget.id}/reset-password`, {
         method: 'POST',
-        body: JSON.stringify({ newPassword }),
+        body: JSON.stringify({ newPassword, confirmPassword: confirmNewPassword }),
       });
-      setFeedback(`Password reset completed for ${resetTarget.name}.`);
+      setFeedback(
+        `Password reset completed for ${resetTarget.name}. All active sessions were revoked and they will be required to change it on next sign-in.`,
+      );
       setResetTarget(null);
+      setShowResetPassword(false);
+      setShowConfirmResetPassword(false);
       setModalError('');
       setNewPassword('');
+      setConfirmNewPassword('');
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Unable to reset password.');
     }
@@ -277,18 +298,21 @@ export function AdminPage() {
                             Permissions &amp; Role
                           </button>
                         )}
-                        {can('users.edit') && (
+                        {can('users.edit') && canResetUserPassword(currentUser, u) && (
                           <button
                             type="button"
                             onClick={() => {
                               setModalError('');
                               setResetTarget(u);
                               setNewPassword('');
+                              setConfirmNewPassword('');
+                              setShowResetPassword(false);
+                              setShowConfirmResetPassword(false);
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 font-medium text-slate-700"
                           >
                             <KeyRound className="w-3 h-3" />
-                            <span>Reset PW</span>
+                            <span>Reset Password</span>
                           </button>
                         )}
                         {can('users.deactivate') && !targetIsOwner && (
@@ -394,13 +418,35 @@ export function AdminPage() {
               </div>
               <div>
                 <label className="block font-semibold mb-1">Initial Password (min 8 chars) *</label>
-                <input type="password" required minLength={8} value={createForm.password} onChange={(e) => setCreateForm((f) => ({ ...f, password: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                <div className="relative">
+                  <input
+                    type={showCreatePassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={createForm.password}
+                    onChange={(e) => setCreateForm((f) => ({ ...f, password: e.target.value }))}
+                    className="w-full pl-3 pr-10 py-2 border border-slate-300 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showCreatePassword ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowCreatePassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 focus:outline-none focus:text-slate-700"
+                  >
+                    {showCreatePassword ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => {
                     setModalError('');
+                    setShowCreatePassword(false);
                     setShowCreateModal(false);
                   }}
                   className="px-4 py-2 border border-slate-300 rounded-lg"
@@ -558,12 +604,17 @@ export function AdminPage() {
                 type="button"
                 onClick={() => {
                   setModalError('');
+                  setShowResetPassword(false);
+                  setShowConfirmResetPassword(false);
                   setResetTarget(null);
                 }}
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+              All active sessions for this user will be revoked immediately. They will be required to create a new personal password after signing in with this temporary password.
+            </p>
             {modalError && (
               <div role="alert" className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-lg text-xs">
                 {modalError}
@@ -571,14 +622,71 @@ export function AdminPage() {
             )}
             <form onSubmit={handleResetPassword} className="space-y-3">
               <div>
-                <label className="block font-semibold mb-1">New Password (min 8 characters) *</label>
-                <input type="password" required minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                <label className="block font-semibold mb-1">New Temporary Password *</label>
+                <div className="relative">
+                  <input
+                    type={showResetPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Min 8 chars, upper, lower & number"
+                    className="w-full pl-3 pr-10 py-2 border border-slate-300 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showResetPassword ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowResetPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 focus:outline-none focus:text-slate-700"
+                  >
+                    {showResetPassword ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+                {newPassword && (
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    Strength: <span className="font-medium text-slate-700">{evaluatePasswordStrength(newPassword).label}</span>
+                  </div>
+                )}
               </div>
-              <div className="flex justify-end gap-2">
+              <div>
+                <label className="block font-semibold mb-1">Confirm New Password *</label>
+                <div className="relative">
+                  <input
+                    type={showConfirmResetPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    placeholder="Re-enter temporary password"
+                    className="w-full pl-3 pr-10 py-2 border border-slate-300 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showConfirmResetPassword ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowConfirmResetPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 focus:outline-none focus:text-slate-700"
+                  >
+                    {showConfirmResetPassword ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => {
                     setModalError('');
+                    setShowResetPassword(false);
+                    setShowConfirmResetPassword(false);
                     setResetTarget(null);
                   }}
                   className="px-4 py-2 border border-slate-300 rounded-lg"

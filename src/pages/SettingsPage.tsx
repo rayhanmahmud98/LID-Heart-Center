@@ -1,31 +1,23 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Database, HardDriveDownload, RefreshCw, RotateCcw, Save, Settings } from 'lucide-react';
+import { Database, HardDriveDownload, RefreshCw, Save, Settings } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
-import { useAuth } from '../context/AuthContext.tsx';
+import { useAuth, type StorageStatusInfo } from '../context/AuthContext.tsx';
 import type { BackupRecord, ClinicSettings } from '../shared/types.ts';
 
 interface SettingsPayload {
   settings: ClinicSettings;
   backups: BackupRecord[];
-  storageStatus: {
-    mode: 'postgresql' | 'memory-preview';
-    postgresConfigured: boolean;
-    postgresConnected: boolean;
-    environmentMode: 'demo' | 'production';
-    notice: string;
-  };
+  storageStatus: StorageStatusInfo;
 }
 
 export function SettingsPage() {
-  const { can, refreshBootstrap, storageStatus } = useAuth();
-  const canAccessSettings =
-    can('settings.manage') || can('backup.manage') || can('demo.reset');
+  const { can, storageStatus } = useAuth();
+  const canAccessSettings = can('settings.manage') || can('backup.manage');
   const [data, setData] = useState<SettingsPayload | null>(null);
   const [loading, setLoading] = useState(canAccessSettings);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [restorePhrase, setRestorePhrase] = useState('');
-  const [resetPhrase, setResetPhrase] = useState('');
 
   const [form, setForm] = useState({
     clinicName: '',
@@ -136,30 +128,26 @@ export function SettingsPage() {
     }
   };
 
-  const handleResetDemo = async (e: FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setFeedback('');
-    try {
-      await apiFetch('/api/settings/reset-demo', {
-        method: 'POST',
-        body: JSON.stringify({ confirmPhrase: resetPhrase }),
-      });
-      setResetPhrase('');
-      setFeedback('Demo dataset reset cleanly to baseline.');
-      await refreshBootstrap();
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Demo reset failed.');
-    }
-  };
-
   if (loading && !data) {
     return <div className="p-8 text-sm text-slate-500">Loading clinic settings &amp; backup status...</div>;
   }
 
   const effectiveStorage = data?.storageStatus ?? storageStatus;
+  const runtimeEnv = effectiveStorage?.runtimeEnvironment ?? 'development';
+  const envBadgeLabel = runtimeEnv.toUpperCase();
   const isPg = effectiveStorage?.mode === 'postgresql';
+  const isPgConnected = isPg && effectiveStorage?.postgresConnected;
+  const isPreview = runtimeEnv === 'preview';
+  const isDevMemory = runtimeEnv === 'development' && !isPg;
+  const isProdUnavailable = runtimeEnv === 'production' && !isPgConnected;
+
+  const storageHeading = isPg
+    ? isPgConnected
+      ? 'PostgreSQL Connected'
+      : 'PostgreSQL Unavailable'
+    : isPreview
+      ? 'Temporary Preview Memory'
+      : 'Local Development Storage';
 
   return (
     <div className="space-y-6">
@@ -177,33 +165,43 @@ export function SettingsPage() {
       )}
 
       {/* Database & Environment Disclosure Card */}
-      <section className={`border rounded-xl p-5 ${isPg ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'}`}>
+      <section
+        className={`border rounded-xl p-5 ${
+          isPgConnected
+            ? 'bg-emerald-50 border-emerald-200'
+            : isProdUnavailable
+              ? 'bg-red-50 border-red-200'
+              : isPreview
+                ? 'bg-slate-50 border-slate-200'
+                : 'bg-amber-50 border-amber-200'
+        }`}
+      >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1 max-w-3xl">
             <h2 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
               <Database className="w-4 h-4 text-[#DC2626]" aria-hidden="true" />
-              <span>
-                Storage Engine: {isPg ? 'PostgreSQL Connected' : 'Preview Sandbox Mode (In-Memory Fallback)'}
-              </span>
+              <span>Storage: {storageHeading}</span>
             </h2>
             <p className="text-xs text-slate-700 leading-relaxed">
-              {effectiveStorage?.notice}
+              {isProdUnavailable
+                ? 'Production database unavailable. Contact your system administrator.'
+                : effectiveStorage?.notice}
             </p>
-            {!isPg && (
+            {isDevMemory && (
               <p className="text-xs text-slate-700">
-                To connect persistent PostgreSQL, provide <code className="font-mono bg-white/80 px-1 rounded">DATABASE_URL</code> (or <code className="font-mono bg-white/80 px-1 rounded">PGHOST</code>, <code className="font-mono bg-white/80 px-1 rounded">PGDATABASE</code>, <code className="font-mono bg-white/80 px-1 rounded">PGUSER</code>, <code className="font-mono bg-white/80 px-1 rounded">PGPASSWORD</code>), and apply <code className="font-mono bg-white/80 px-1 rounded">src/db/migrations/0001_initial_schema.sql</code>, <code className="font-mono bg-white/80 px-1 rounded">src/db/migrations/0002_service_expansion.sql</code>, and <code className="font-mono bg-white/80 px-1 rounded">src/db/migrations/0003_user_profile_fields.sql</code>.
+                To connect persistent local PostgreSQL, configure <code className="font-mono bg-white/80 px-1 rounded">DATABASE_URL</code> (or <code className="font-mono bg-white/80 px-1 rounded">PGHOST</code>, <code className="font-mono bg-white/80 px-1 rounded">PGDATABASE</code>, <code className="font-mono bg-white/80 px-1 rounded">PGUSER</code>, <code className="font-mono bg-white/80 px-1 rounded">PGPASSWORD</code>). Migrations <code className="font-mono bg-white/80 px-1 rounded">0001</code>–<code className="font-mono bg-white/80 px-1 rounded">0004</code> are applied automatically.
               </p>
             )}
           </div>
           <span className="text-xs font-mono font-bold px-2.5 py-1 rounded bg-white border border-slate-200">
-            Env: {(data?.settings.environmentMode ?? effectiveStorage?.environmentMode ?? 'demo').toUpperCase()}
+            Environment: {envBadgeLabel}
           </span>
         </div>
       </section>
 
       {!canAccessSettings && (
         <section className="bg-white border border-slate-200 rounded-xl p-5 text-xs text-slate-700">
-          Administrative permission (<code className="font-mono bg-slate-100 px-1 rounded">settings.manage</code>, <code className="font-mono bg-slate-100 px-1 rounded">backup.manage</code>, or <code className="font-mono bg-slate-100 px-1 rounded">demo.reset</code>) is required to view or modify clinic configuration and database snapshots.
+          Administrative permission (<code className="font-mono bg-slate-100 px-1 rounded">settings.manage</code> or <code className="font-mono bg-slate-100 px-1 rounded">backup.manage</code>) is required to view or modify clinic configuration and database snapshots.
         </section>
       )}
 
@@ -370,30 +368,6 @@ export function SettingsPage() {
         </section>
       )}
 
-      {/* Demo Reset (Main Admin only) */}
-      {can('demo.reset') && (
-        <section className="bg-white border border-red-200 rounded-xl p-5 space-y-3 text-xs">
-          <h2 className="font-display text-sm font-bold text-[#DC2626] flex items-center gap-2">
-            <RotateCcw className="w-4 h-4" aria-hidden="true" />
-            <span>Reset Demo Data (Main Admin Only)</span>
-          </h2>
-          <p className="text-slate-600">
-            Reverts all patients, seminars, EECP sessions, payments, and expenses to the baseline Chattogram clinic dataset. Blocked automatically in production mode.
-          </p>
-          <form onSubmit={handleResetDemo} className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={resetPhrase}
-              onChange={(e) => setResetPhrase(e.target.value)}
-              placeholder='Type "RESET DEMO"'
-              className="px-3 py-2 border border-slate-300 rounded-lg font-mono w-56"
-            />
-            <button type="submit" className="px-4 py-2 bg-[#DC2626] hover:bg-[#b91c1c] text-white rounded-lg font-semibold">
-              Reset Demo Dataset
-            </button>
-          </form>
-        </section>
-      )}
     </div>
   );
 }

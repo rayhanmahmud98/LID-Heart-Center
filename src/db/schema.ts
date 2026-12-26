@@ -65,6 +65,8 @@ export const users = pgTable(
     profilePhotoPath: text('profile_photo_path'),
     profilePhotoMime: text('profile_photo_mime'),
     profilePhotoUpdatedAt: timestamp('profile_photo_updated_at'),
+    mustChangePassword: boolean('must_change_password').notNull().default(false),
+    emailVerifiedAt: timestamp('email_verified_at'),
     lastLogin: timestamp('last_login'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -767,3 +769,68 @@ export const backups = pgTable('backups', {
   notes: text('notes').notNull().default(''),
   snapshotData: jsonb('snapshot_data').$type<Record<string, unknown>>(),
 });
+
+export const emailVerificationOtps = pgTable(
+  'email_verification_otps',
+  {
+    id: text('id').primaryKey(),
+    purpose: text('purpose').notNull(),
+    email: text('email').notNull(),
+    userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    pendingName: text('pending_name'),
+    pendingPhone: text('pending_phone'),
+    pendingPasswordHash: text('pending_password_hash'),
+    otpHash: text('otp_hash').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
+    expiresAt: timestamp('expires_at').notNull(),
+    consumedAt: timestamp('consumed_at'),
+    invalidatedAt: timestamp('invalidated_at'),
+    resendAvailableAt: timestamp('resend_available_at').notNull(),
+    requestedIp: text('requested_ip').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_email_otp_email_purpose').on(table.email, table.purpose, table.createdAt),
+    index('idx_email_otp_expires').on(table.expiresAt),
+  ],
+);
+
+export const passwordResetTokens = pgTable(
+  'password_reset_tokens',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    purpose: text('purpose').notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    usedAt: timestamp('used_at'),
+    requestedIp: text('requested_ip').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_password_reset_user').on(table.userId, table.createdAt),
+    index('idx_password_reset_expires').on(table.expiresAt),
+  ],
+);
+
+export const accountRecoveryEvents = pgTable(
+  'account_recovery_events',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').references(() => users.id, { onDelete: 'set null' }),
+    email: text('email').notNull(),
+    eventType: text('event_type').notNull(),
+    success: boolean('success').notNull(),
+    ipAddress: text('ip_address').notNull().default(''),
+    reason: text('reason').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_recovery_events_email').on(table.email, table.createdAt),
+    index('idx_recovery_events_created').on(table.createdAt),
+  ],
+);
+

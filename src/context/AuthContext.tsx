@@ -7,32 +7,28 @@ import {
   isSuperAdmin as checkIsSuperAdmin,
   toCanonicalRole,
 } from '../shared/rbac.ts';
-import type { CanonicalUserRole, PermissionKey, UserRecord, UserRole } from '../shared/types.ts';
+import type { CanonicalUserRole, PermissionKey, UserRecord } from '../shared/types.ts';
+
+export type RuntimeEnvironment = 'preview' | 'development' | 'production';
 
 export interface StorageStatusInfo {
   mode: 'postgresql' | 'memory-preview';
   postgresConfigured: boolean;
   postgresConnected: boolean;
+  runtimeEnvironment: RuntimeEnvironment;
   environmentMode: 'demo' | 'production';
   notice: string;
-}
-
-export interface DemoAccountOption {
-  id: string;
-  name: string;
-  email: string;
-  role: UserRole;
-  legacyRole?: string | null;
-  roleLabel: string;
 }
 
 export interface BootstrapStatus {
   clinicName: string;
   address: string;
+  runtimeEnvironment: RuntimeEnvironment;
   environmentMode: 'demo' | 'production';
   needsInitialClaim: boolean;
   storageStatus: StorageStatusInfo;
-  demoAccounts: DemoAccountOption[];
+  serviceUnavailable?: boolean;
+  error?: string;
 }
 
 interface AuthContextValue {
@@ -43,8 +39,12 @@ interface AuthContextValue {
   bootstrap: BootstrapStatus | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  demoLogin: (userId: string) => Promise<void>;
-  claimMainAdmin: (password: string) => Promise<void>;
+  setupSuperAdmin: (params: {
+    email: string;
+    name?: string;
+    password: string;
+    confirmPassword: string;
+  }) => Promise<void>;
   changePassword: (
     currentPassword: string | undefined,
     newPassword: string,
@@ -67,9 +67,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   const refreshBootstrap = useCallback(async () => {
-    const data = await apiFetch<BootstrapStatus>('/api/auth/bootstrap-status');
-    setBootstrap(data);
-    setStorageStatus(data.storageStatus);
+    const res = await fetch('/api/auth/bootstrap-status', {
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    let data: BootstrapStatus | null = null;
+    try {
+      data = (await res.json()) as BootstrapStatus;
+    } catch {
+      data = null;
+    }
+    if (data && data.storageStatus) {
+      setBootstrap(data);
+      setStorageStatus(data.storageStatus);
+      return;
+    }
+    if (!res.ok) {
+      const fallbackStatus: StorageStatusInfo = {
+        mode: 'postgresql',
+        postgresConfigured: true,
+        postgresConnected: false,
+        runtimeEnvironment: 'production',
+        environmentMode: 'production',
+        notice: 'Production database unavailable. Contact your system administrator.',
+      };
+      setBootstrap({
+        clinicName: 'LID Heart Center',
+        address: 'Nawab Sirajuddaula Road, Chattogram, Bangladesh',
+        runtimeEnvironment: 'production',
+        environmentMode: 'production',
+        needsInitialClaim: false,
+        storageStatus: fallbackStatus,
+        serviceUnavailable: true,
+        error: 'Production database unavailable. Contact your system administrator.',
+      });
+      setStorageStatus(fallbackStatus);
+    }
   }, []);
 
   useEffect(() => {
@@ -113,28 +146,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [refreshBootstrap],
   );
 
-  const demoLogin = useCallback(
-    async (userId: string) => {
-      const res = await apiFetch<{ user: UserRecord; csrfToken?: string }>('/api/auth/demo-login', {
+  const setupSuperAdmin = useCallback(
+    async (params: {
+      email: string;
+      name?: string;
+      password: string;
+      confirmPassword: string;
+    }) => {
+      const res = await apiFetch<{ user: UserRecord; csrfToken?: string }>('/api/auth/setup', {
         method: 'POST',
-        body: JSON.stringify({ userId }),
+        body: JSON.stringify(params),
       });
-      setCsrfToken(res.csrfToken ?? null);
-      setUser(res.user);
-      await refreshBootstrap();
-    },
-    [refreshBootstrap],
-  );
-
-  const claimMainAdmin = useCallback(
-    async (password: string) => {
-      const res = await apiFetch<{ user: UserRecord; csrfToken?: string }>(
-        '/api/auth/claim-main-admin',
-        {
-          method: 'POST',
-          body: JSON.stringify({ password }),
-        },
-      );
       setCsrfToken(res.csrfToken ?? null);
       setUser(res.user);
       await refreshBootstrap();
@@ -211,8 +233,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         bootstrap,
         loading,
         login,
-        demoLogin,
-        claimMainAdmin,
+        setupSuperAdmin,
         changePassword,
         syncUser,
         logout,

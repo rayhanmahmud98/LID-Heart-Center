@@ -147,3 +147,11 @@ export function getDb() {
   if (!pool) return null;
   return drizzle(pool, { schema });
 }
+
+export async function closePostgresPool(): Promise<void> {
+  const pool = global._lidPostgresPool;
+  if (!pool) return;
+  global._lidPostgresPool = undefined;
+  await pool.end();
+}
+

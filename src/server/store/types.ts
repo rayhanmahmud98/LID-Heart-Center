@@ -1,5 +1,6 @@
 import type { ErpDataset, StoredUserRecord } from '../seed/demoData.ts';
 import type {
+  AccountRecoveryEventRecord,
   Appointment,
   AuditLog,
   BackupRecord,
@@ -13,10 +14,13 @@ import type {
   EecpMachine,
   EecpSession,
   EecpTreatment,
+  EmailVerificationOtpRecord,
   Expense,
   ExpenseCategoryRecord,
   InstallmentPlan,
   MfsProvider,
+  OtpPurpose,
+  PasswordResetTokenRecord,
   Patient,
   Payment,
   Refund,
@@ -37,10 +41,13 @@ export interface SessionRecord {
   createdAt: string;
 }
 
+export type RuntimeEnvironment = 'preview' | 'development' | 'production';
+
 export interface StorageStatus {
   mode: 'postgresql' | 'memory-preview';
   postgresConfigured: boolean;
   postgresConnected: boolean;
+  runtimeEnvironment: RuntimeEnvironment;
   environmentMode: 'demo' | 'production';
   notice: string;
 }
@@ -85,7 +92,6 @@ export interface IClinicRepository {
   revokeSession(tokenHash: string): Promise<void>;
   revokeUserSessions(userId: string): Promise<void>;
   appendAuditLog(log: AuditLog): Promise<void>;
-  resetDemoData(actor: { id: string; name: string; role: string; ip: string }): Promise<void>;
   exportBackupSnapshot(): Promise<ErpDataset>;
   restoreBackupSnapshot(snapshot: ErpDataset, backupId: string): Promise<void>;
 }
@@ -95,6 +101,7 @@ export interface IClinicTx {
   updateSettings(next: ClinicSettings): Promise<ClinicSettings>;
   isMainAdminClaimed(): Promise<boolean>;
   setMainAdminClaimed(claimed: boolean): Promise<void>;
+  acquireSuperAdminSetupLock(): Promise<void>;
 
   listUsers(): Promise<StoredUserRecord[]>;
   findUserById(id: string): Promise<StoredUserRecord | null>;
@@ -227,4 +234,22 @@ export interface IClinicTx {
   findBackupById(id: string): Promise<BackupRecord | null>;
   insertBackup(backup: BackupRecord, snapshotData?: ErpDataset): Promise<void>;
   updateBackupStatus(id: string, status: BackupRecord['status']): Promise<void>;
+
+  revokeUserSessions(userId: string): Promise<void>;
+
+  findLatestOtpForEmail(
+    email: string,
+    purpose: OtpPurpose,
+  ): Promise<EmailVerificationOtpRecord | null>;
+  invalidateActiveOtps(email: string, purpose: OtpPurpose, nowIso: string): Promise<void>;
+  insertEmailOtp(otp: EmailVerificationOtpRecord): Promise<void>;
+  updateEmailOtp(otp: EmailVerificationOtpRecord): Promise<void>;
+
+  insertPasswordResetToken(token: PasswordResetTokenRecord): Promise<void>;
+  findPasswordResetTokenByHash(tokenHash: string): Promise<PasswordResetTokenRecord | null>;
+  markPasswordResetTokenUsed(id: string, usedAtIso: string): Promise<void>;
+  invalidateActiveResetTokensForUser(userId: string, usedAtIso: string): Promise<void>;
+
+  insertRecoveryEvent(event: AccountRecoveryEventRecord): Promise<void>;
+  listRecoveryEvents(limit?: number): Promise<AccountRecoveryEventRecord[]>;
 }

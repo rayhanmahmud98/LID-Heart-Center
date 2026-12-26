@@ -22,19 +22,30 @@ import {
   setSessionCookies,
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
-import { getRepository } from '../store/index.ts';
-import { validateNewPasswordPolicy } from '../../shared/profileRules.ts';
-import { isSuperAdmin, ROLE_LABELS, toCanonicalRole } from '../../shared/rbac.ts';
+import {
+  SERVICE_UNAVAILABLE_MESSAGE,
+  getRepository,
+  isDatabaseUnavailableError,
+} from '../store/index.ts';
+import { normalizeEmail, validateNewPasswordPolicy } from '../../shared/profileRules.ts';
+import { getDefaultPermissionsForRole, isSuperAdmin } from '../../shared/rbac.ts';
 import { loginSchema } from '../../shared/validation.ts';
+import type { StoredUserRecord } from '../seed/demoData.ts';
 
 const router = Router();
 
-const claimAdminSchema = z.object({
-  password: z.string().min(8, 'Owner password must be at least 8 characters'),
-});
-
-const demoLoginSchema = z.object({
-  userId: z.string().min(1),
+const setupSuperAdminSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address.').max(160),
+  name: z
+    .string()
+    .trim()
+    .refine((v) => v === '' || (v.length >= 2 && v.length <= 120), {
+      message: 'Full name must be between 2 and 120 characters.',
+    })
+    .optional(),
+  phone: z.string().trim().max(24).optional(),
+  password: z.string().min(8, 'Password must be at least 8 characters.').max(128),
+  confirmPassword: z.string().min(1, 'Please confirm your password.').max(128),
 });
 
 const changePasswordSchema = z.object({
@@ -47,106 +58,220 @@ router.get('/bootstrap-status', async (_req, res) => {
   try {
     const repo = getRepository();
     const storageStatus = await repo.getStorageStatus();
+    if (storageStatus.mode === 'postgresql' && !storageStatus.postgresConnected) {
+      res.status(503).json({
+        clinicName: 'LID Heart Center',
+        address: 'Nawab Sirajuddaula Road, Chattogram, Bangladesh',
+        runtimeEnvironment: storageStatus.runtimeEnvironment,
+        environmentMode: 'production',
+        needsInitialClaim: false,
+        storageStatus,
+        serviceUnavailable: true,
+        error: SERVICE_UNAVAILABLE_MESSAGE,
+      });
+      return;
+    }
     const result = await repo.withTransaction(async (tx) => {
       const settings = await tx.getSettings();
       const mainAdminClaimed = await tx.isMainAdminClaimed();
-      const users = await tx.listUsers();
-      const demoAccounts =
-        settings.environmentMode === 'demo'
-          ? users
-              .filter((u) => u.status === 'Active')
-              .map((u) => {
-                const canonical = toCanonicalRole(u.role);
-                return {
-                  id: u.id,
-                  name: u.name,
-                  email: u.email,
-                  role: canonical,
-                  legacyRole: u.legacyRole ?? null,
-                  roleLabel: ROLE_LABELS[canonical],
-                };
-              })
-          : [];
       return {
         clinicName: settings.clinicName,
         address: settings.address,
-        environmentMode: settings.environmentMode,
+        runtimeEnvironment: storageStatus.runtimeEnvironment,
+        environmentMode: storageStatus.environmentMode,
         needsInitialClaim: !mainAdminClaimed && !process.env['MAIN_ADMIN_INITIAL_PASSWORD'],
         storageStatus,
-        demoAccounts,
       };
     });
     res.json(result);
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) {
+      res.status(503).json({
+        clinicName: 'LID Heart Center',
+        address: 'Nawab Sirajuddaula Road, Chattogram, Bangladesh',
+        runtimeEnvironment: 'production',
+        environmentMode: 'production',
+        needsInitialClaim: false,
+        storageStatus: {
+          mode: 'postgresql',
+          postgresConfigured: false,
+          postgresConnected: false,
+          runtimeEnvironment: 'production',
+          environmentMode: 'production',
+          notice: SERVICE_UNAVAILABLE_MESSAGE,
+        },
+        serviceUnavailable: true,
+        error: SERVICE_UNAVAILABLE_MESSAGE,
+      });
+      return;
+    }
     console.error('Bootstrap status error:', err);
-    res.status(500).json({ error: 'Unable to load clinic system status.' });
+    res.status(503).json({ error: SERVICE_UNAVAILABLE_MESSAGE });
   }
 });
 
-router.post('/claim-main-admin', async (req, res) => {
-  const parsed = claimAdminSchema.safeParse(req.body);
+// Direct First-Run Super Admin registration (atomic, locked, single-owner, scrypt-hashed, no email/SMTP dependency)
+router.post('/setup', async (req, res) => {
+  const parsed = setupSuperAdminSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid password' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid setup input.' });
     return;
   }
 
+  if (parsed.data.password !== parsed.data.confirmPassword) {
+    res.status(400).json({ error: 'Password and confirm password do not match.' });
+    return;
+  }
+
+  const policyError = validateNewPasswordPolicy(parsed.data.password);
+  if (policyError) {
+    res.status(400).json({ error: policyError });
+    return;
+  }
+
+  const email = normalizeEmail(parsed.data.email);
+  const fullName = parsed.data.name?.trim() || '';
+  const phone = parsed.data.phone?.trim() || '';
+  const ip = getClientIp(req);
+  const repo = getRepository();
+
   try {
-    const repo = getRepository();
-    const ip = getClientIp(req);
-    const { user, rawToken, timeoutMinutes } = await repo.withTransaction(async (tx) => {
+    const txResult = await repo.withTransaction(async (tx) => {
+      // Serialize concurrent first-run setup requests inside PostgreSQL
+      await tx.acquireSuperAdminSetupLock();
+
       const claimed = await tx.isMainAdminClaimed();
-      if (claimed || process.env['MAIN_ADMIN_INITIAL_PASSWORD']) {
-        throw new Error('Main Admin password is already configured.');
-      }
-      const settings = await tx.getSettings();
       const users = await tx.listUsers();
-      const mainAdmin = users.find((u) => isSuperAdmin(u));
-      if (!mainAdmin) {
-        throw new Error('Main Admin account record not found.');
+      const existingOwner = users.find((u) => isSuperAdmin(u) || u.role === 'SUPER_ADMIN');
+
+      if (
+        claimed ||
+        Boolean(process.env['MAIN_ADMIN_INITIAL_PASSWORD']) ||
+        Boolean(existingOwner?.passwordHash)
+      ) {
+        await tx.insertAuditLog(
+          buildAuditLog({
+            user: null,
+            action: 'SUPER_ADMIN_SETUP_BLOCKED',
+            module: 'Auth',
+            recordType: 'User',
+            recordId: email,
+            description: `Blocked duplicate first-run Super Admin registration attempt for ${email}.`,
+            success: false,
+            reason: 'Super Admin account is already registered and locked',
+            ipAddress: ip,
+          }),
+        );
+        return {
+          ok: false as const,
+          status: 409,
+          error: 'Super Admin setup has already been completed and is permanently locked.',
+        };
       }
-      const nextHash = hashPassword(parsed.data.password);
-      const updatedMain = {
-        ...mainAdmin,
-        passwordHash: nextHash,
-        lastLogin: new Date().toISOString(),
-      };
-      await tx.updateUser(updatedMain);
+
+      const existingByEmail = await tx.findUserByEmail(email);
+      if (existingByEmail && !existingByEmail.isMainAdmin) {
+        return {
+          ok: false as const,
+          status: 409,
+          error: 'This email address is already registered to another account.',
+        };
+      }
+
+      const settings = await tx.getSettings();
+      const nowIso = new Date().toISOString();
+      const passwordHash = hashPassword(parsed.data.password);
+
+      let activatedUser: StoredUserRecord;
+      if (existingOwner) {
+        activatedUser = {
+          ...existingOwner,
+          name: fullName || existingOwner.name,
+          email,
+          phone: phone || existingOwner.phone,
+          passwordHash,
+          status: 'Active',
+          mustChangePassword: false,
+          lastLogin: nowIso,
+        };
+        await tx.updateUser(activatedUser);
+      } else {
+        activatedUser = {
+          id: 'usr-main-1',
+          userCode: 'USR-001',
+          name: fullName || 'Clinic Owner',
+          email,
+          phone: phone || '01700000000',
+          role: 'SUPER_ADMIN',
+          legacyRole: 'MAIN_ADMIN',
+          permissions: getDefaultPermissionsForRole('SUPER_ADMIN', 'MAIN_ADMIN'),
+          isMainAdmin: true,
+          status: 'Active',
+          passwordHash,
+          mustChangePassword: false,
+          emailVerifiedAt: null,
+          createdAt: nowIso,
+          lastLogin: nowIso,
+        };
+        await tx.insertUser(activatedUser);
+      }
+
       await tx.setMainAdminClaimed(true);
 
       await tx.insertAuditLog(
         buildAuditLog({
-          user: updatedMain,
-          action: 'MAIN_ADMIN_CLAIM',
+          user: activatedUser,
+          action: 'SUPER_ADMIN_REGISTERED',
           module: 'Auth',
           recordType: 'User',
-          recordId: updatedMain.id,
-          description: 'Initial Main Admin ownership password configured.',
+          recordId: activatedUser.id,
+          description: `Initial Super Admin account registered (${email}) and first-run setup permanently locked.`,
           success: true,
           ipAddress: ip,
         }),
       );
 
-      const token = generateSessionToken();
-      return { user: updatedMain, rawToken: token, timeoutMinutes: settings.sessionTimeoutMinutes || 480 };
+      return {
+        ok: true as const,
+        user: activatedUser,
+        timeoutMinutes: settings.sessionTimeoutMinutes || 480,
+      };
     });
 
+    if (!txResult.ok) {
+      res.status(txResult.status).json({ error: txResult.error });
+      return;
+    }
+
+    const rawToken = generateSessionToken();
     const tokenHash = hashSessionToken(rawToken);
     await repo.createSession({
       id: `ses-${crypto.randomUUID()}`,
-      userId: user.id,
+      userId: txResult.user.id,
       tokenHash,
       ipAddress: ip,
-      expiresAt: new Date(Date.now() + timeoutMinutes * 60 * 1000).toISOString(),
+      expiresAt: new Date(Date.now() + txResult.timeoutMinutes * 60 * 1000).toISOString(),
       revokedAt: null,
       createdAt: new Date().toISOString(),
     });
 
-    setSessionCookies(req, res, rawToken, tokenHash, timeoutMinutes * 60);
-    res.json({ user: sanitizeUser(user), csrfToken: computeCsrfToken(tokenHash) });
+    setSessionCookies(req, res, rawToken, tokenHash, txResult.timeoutMinutes * 60);
+    res.json({ user: sanitizeUser(txResult.user), csrfToken: computeCsrfToken(tokenHash) });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unable to claim Main Admin account.';
-    res.status(400).json({ error: message });
+    if (isDatabaseUnavailableError(err)) {
+      res.status(503).json({ error: SERVICE_UNAVAILABLE_MESSAGE });
+      return;
+    }
+    console.error('Super Admin setup error:', err);
+    res.status(500).json({ error: 'Unable to complete Super Admin registration.' });
   }
+});
+
+// Reject legacy claim-main-admin endpoint so all setup goes through validated /api/auth/setup
+router.post('/claim-main-admin', (_req, res) => {
+  res.status(403).json({
+    error: 'Use /api/auth/setup for first-run Super Admin registration.',
+  });
 });
 
 router.post('/login', async (req, res) => {
@@ -215,7 +340,11 @@ router.post('/login', async (req, res) => {
           ipAddress: ip,
         }),
       );
-      return { ok: true as const, user: updated, timeoutMinutes: settings.sessionTimeoutMinutes || 480 };
+      return {
+        ok: true as const,
+        user: updated,
+        timeoutMinutes: settings.sessionTimeoutMinutes || 480,
+      };
     });
 
     if (!result.ok) {
@@ -238,75 +367,12 @@ router.post('/login', async (req, res) => {
     setSessionCookies(req, res, rawToken, tokenHash, result.timeoutMinutes * 60);
     res.json({ user: sanitizeUser(result.user), csrfToken: computeCsrfToken(tokenHash) });
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) {
+      res.status(503).json({ error: SERVICE_UNAVAILABLE_MESSAGE });
+      return;
+    }
     console.error('Login error:', err);
     res.status(500).json({ error: 'Authentication failed.' });
-  }
-});
-
-router.post('/demo-login', async (req, res) => {
-  const parsed = demoLoginSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Select a valid demo account.' });
-    return;
-  }
-
-  const repo = getRepository();
-  const ip = getClientIp(req);
-
-  try {
-    const result = await repo.withTransaction(async (tx) => {
-      const settings = await tx.getSettings();
-      if (settings.environmentMode !== 'demo') {
-        return {
-          ok: false as const,
-          status: 403,
-          error: 'Demo quick sign-in is disabled in production mode.',
-        };
-      }
-      const user = await tx.findUserById(parsed.data.userId);
-      if (!user || user.status !== 'Active') {
-        return { ok: false as const, status: 404, error: 'Active demo user not found.' };
-      }
-
-      const updated = { ...user, lastLogin: new Date().toISOString() };
-      await tx.updateUser(updated);
-      await tx.insertAuditLog(
-        buildAuditLog({
-          user: updated,
-          action: 'DEMO_LOGIN',
-          module: 'Auth',
-          recordType: 'UserSession',
-          recordId: updated.id,
-          description: `Demo session started as ${updated.name} (${updated.role}).`,
-          success: true,
-          ipAddress: ip,
-        }),
-      );
-      return { ok: true as const, user: updated, timeoutMinutes: settings.sessionTimeoutMinutes || 480 };
-    });
-
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
-    }
-
-    const rawToken = generateSessionToken();
-    const tokenHash = hashSessionToken(rawToken);
-    await repo.createSession({
-      id: `ses-${crypto.randomUUID()}`,
-      userId: result.user.id,
-      tokenHash,
-      ipAddress: ip,
-      expiresAt: new Date(Date.now() + result.timeoutMinutes * 60 * 1000).toISOString(),
-      revokedAt: null,
-      createdAt: new Date().toISOString(),
-    });
-
-    setSessionCookies(req, res, rawToken, tokenHash, result.timeoutMinutes * 60);
-    res.json({ user: sanitizeUser(result.user), csrfToken: computeCsrfToken(tokenHash) });
-  } catch (err) {
-    console.error('Demo login error:', err);
-    res.status(500).json({ error: 'Unable to start demo session.' });
   }
 });
 
@@ -314,6 +380,10 @@ router.get('/session', async (req, res) => {
   try {
     const repo = getRepository();
     const storageStatus = await repo.getStorageStatus();
+    if (storageStatus.mode === 'postgresql' && !storageStatus.postgresConnected) {
+      res.json({ authenticated: false, user: null, storageStatus, csrfToken: null });
+      return;
+    }
     const cookies = parseCookies(req.headers.cookie);
     const resolved = await resolveRequestSession(req);
     if (!resolved) {
@@ -329,6 +399,10 @@ router.get('/session', async (req, res) => {
     }
     res.json({ authenticated: true, user: resolved.user, storageStatus, csrfToken });
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) {
+      res.status(503).json({ error: SERVICE_UNAVAILABLE_MESSAGE });
+      return;
+    }
     console.error('Session status error:', err);
     res.status(500).json({ error: 'Unable to verify session.' });
   }
@@ -413,7 +487,9 @@ router.post('/change-password', requireAuth, async (req: AuthenticatedRequest, r
       await tx.updateUser({
         ...target,
         passwordHash: hashPassword(parsed.data.newPassword),
+        mustChangePassword: false,
       });
+      await tx.revokeUserSessions(actor.id);
       await tx.insertAuditLog(
         buildAuditLog({
           user: actor,
@@ -426,8 +502,19 @@ router.post('/change-password', requireAuth, async (req: AuthenticatedRequest, r
           ipAddress: ip,
         }),
       );
+      await tx.insertAuditLog(
+        buildAuditLog({
+          user: actor,
+          action: 'SESSION_REVOKED',
+          module: 'Auth',
+          recordType: 'UserSession',
+          recordId: actor.id,
+          description: `All active sessions revoked for ${actor.name} after password change.`,
+          success: true,
+          ipAddress: ip,
+        }),
+      );
     });
-    await repo.revokeUserSessions(actor.id);
     clearSessionCookies(req, res);
     res.json({ ok: true, requiresReauth: true });
   } catch (err) {

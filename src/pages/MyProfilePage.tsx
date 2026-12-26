@@ -70,7 +70,6 @@ const ACTION_LABELS: Record<string, string> = {
   PASSWORD_CHANGED: 'Password Changed',
   PASSWORD_CHANGE: 'Password Changed',
   LOGIN_SUCCESS: 'Sign In',
-  DEMO_LOGIN: 'Demo Sign In',
   LOGOUT: 'Sign Out',
   MAIN_ADMIN_CLAIM: 'Owner Password Claimed',
 };
@@ -944,11 +943,11 @@ export function MyProfilePage() {
                   />
                   <button
                     type="button"
-                    aria-label={showPw.current ? 'Hide current password' : 'Show current password'}
+                    aria-label={showPw.current ? 'Hide password' : 'Show password'}
                     onClick={() => setShowPw((s) => ({ ...s, current: !s.current }))}
-                    className="absolute right-2.5 top-2 p-1 text-slate-400 hover:text-slate-700"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 focus:outline-none focus:text-slate-700"
                   >
-                    {showPw.current ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    {showPw.current ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
                   </button>
                 </div>
               </div>
@@ -971,11 +970,11 @@ export function MyProfilePage() {
                     />
                     <button
                       type="button"
-                      aria-label={showPw.next ? 'Hide new password' : 'Show new password'}
+                      aria-label={showPw.next ? 'Hide password' : 'Show password'}
                       onClick={() => setShowPw((s) => ({ ...s, next: !s.next }))}
-                      className="absolute right-2.5 top-2 p-1 text-slate-400 hover:text-slate-700"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 focus:outline-none focus:text-slate-700"
                     >
-                      {showPw.next ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      {showPw.next ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
                     </button>
                   </div>
                 </div>
@@ -997,11 +996,11 @@ export function MyProfilePage() {
                     />
                     <button
                       type="button"
-                      aria-label={showPw.confirm ? 'Hide confirm password' : 'Show confirm password'}
+                      aria-label={showPw.confirm ? 'Hide password' : 'Show password'}
                       onClick={() => setShowPw((s) => ({ ...s, confirm: !s.confirm }))}
-                      className="absolute right-2.5 top-2 p-1 text-slate-400 hover:text-slate-700"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 focus:outline-none focus:text-slate-700"
                     >
-                      {showPw.confirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      {showPw.confirm ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
                     </button>
                   </div>
                 </div>

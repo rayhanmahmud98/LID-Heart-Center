@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { isProductionRuntime } from './env.ts';
 
 const SCRYPT_KEYLEN = 64;
 
@@ -38,8 +39,7 @@ let cachedEphemeralSecret: string | null = null;
 let warnedMissingSecret = false;
 export function getSessionSecret(): string {
   const configured = process.env['SESSION_SECRET'];
-  const isProd =
-    process.env['NODE_ENV'] === 'production' || process.env['ERP_ENV_MODE'] === 'production';
+  const isProd = isProductionRuntime();
 
   if (configured && configured.length >= 16) {
     if (isProd && configured.length < 32 && !warnedMissingSecret) {

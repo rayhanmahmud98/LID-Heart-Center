@@ -175,7 +175,6 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { key: 'settings.manage', label: 'Manage Operational Clinic Settings' },
       { key: 'backup.manage', label: 'Create & Restore Database Backups' },
       { key: 'audit.view', label: 'View Immutable Audit Logs' },
-      { key: 'demo.reset', label: 'Reset Demo Dataset (Owner)', superAdminOnly: true },
     ],
   },
 ];
@@ -528,3 +527,37 @@ export function assertUserModificationAllowed(params: {
     assertPermissionAssignmentAllowed(actor, nextPermissions);
   }
 }
+
+/**
+ * Administrative staff password reset permission matrix:
+ * - SUPER_ADMIN: can reset ADMIN, MANAGER, EMPLOYEE (never self or another SUPER_ADMIN)
+ * - ADMIN: can reset MANAGER, EMPLOYEE (never self, ADMIN, or SUPER_ADMIN)
+ * - MANAGER / EMPLOYEE: cannot reset any passwords
+ * - Inactive/Suspended actors cannot reset passwords
+ */
+export function canResetUserPassword(
+  actor: Pick<UserRecord, 'id' | 'role' | 'isMainAdmin' | 'status'> | null | undefined,
+  target: Pick<UserRecord, 'id' | 'role' | 'isMainAdmin'> | null | undefined,
+): boolean {
+  if (!actor || !target) return false;
+  if (actor.status !== 'Active') return false;
+  if (actor.id === target.id) return false;
+
+  const actorRole = toCanonicalRole(actor.role);
+  const targetRole = toCanonicalRole(target.role);
+
+  if (target.isMainAdmin || targetRole === 'SUPER_ADMIN') {
+    return false;
+  }
+
+  if (isSuperAdmin(actor) || actorRole === 'SUPER_ADMIN') {
+    return targetRole === 'ADMIN' || targetRole === 'MANAGER' || targetRole === 'EMPLOYEE';
+  }
+
+  if (actorRole === 'ADMIN') {
+    return targetRole === 'MANAGER' || targetRole === 'EMPLOYEE';
+  }
+
+  return false;
+}
+

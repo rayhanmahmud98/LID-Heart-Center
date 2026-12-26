@@ -127,7 +127,8 @@ function createStatefulMockPgPool(options: {
           if (
             trimmed.includes('PostgreSQL Initial Migration (0001)') ||
             trimmed.includes('Service Expansion & Role Consolidation Migration (0002)') ||
-            trimmed.includes('Self-Service User Profile Fields Migration (0003)')
+            trimmed.includes('Self-Service User Profile Fields Migration (0003)') ||
+            trimmed.includes('Auth & Account Security Upgrade Migration (0004)')
           ) {
             migrationSqlExecutions.push(trimmed.slice(0, 90));
             return { rows: [] };
@@ -240,34 +241,35 @@ test('stripOuterTransactionStatements removes only top-level BEGIN/COMMIT while 
 
   // All migration files on disk must already omit outer BEGIN/COMMIT
   const loaded = loadMigrationsFromDisk();
-  assert.equal(loaded.length, 3);
+  assert.equal(loaded.length, 4);
   for (const m of loaded) {
     assert.equal(/^\s*BEGIN\s*;/im.test(m.rawSql), false, `${m.filename} should not contain top-level BEGIN;`);
     assert.equal(/^\s*COMMIT\s*;/im.test(m.rawSql), false, `${m.filename} should not contain top-level COMMIT;`);
   }
 });
 
-test('Fresh database runs 0001, 0002, and 0003 atomically and repeated startups never rerun completed migrations', async () => {
+test('Fresh database runs 0001, 0002, 0003, and 0004 atomically and repeated startups never rerun completed migrations', async () => {
   const sim = createStatefulMockPgPool();
 
   // Startup #1 (fresh database)
   const repo1 = new PostgresRepository(sim.pool);
   const status1 = await repo1.getStorageStatus();
   assert.equal(status1.postgresConnected, true);
-  assert.equal(sim.migrationSqlExecutions.length, 3);
+  assert.equal(sim.migrationSqlExecutions.length, 4);
   assert.deepEqual(
     sim.getCommittedMigrations().map((m) => ({ filename: m.filename, adopted: m.adopted })),
     [
       { filename: '0001_initial_schema.sql', adopted: false },
       { filename: '0002_service_expansion.sql', adopted: false },
       { filename: '0003_user_profile_fields.sql', adopted: false },
+      { filename: '0004_auth_security_upgrade.sql', adopted: false },
     ],
   );
   // Each migration executed inside its own atomic BEGIN ... INSERT schema_migrations ... COMMIT
   const beginCount = sim.executedSql.filter((q) => /^BEGIN$/i.test(q.sql)).length;
   const commitCount = sim.executedSql.filter((q) => /^COMMIT$/i.test(q.sql)).length;
-  assert.equal(beginCount, 3);
-  assert.equal(commitCount, 3);
+  assert.equal(beginCount, 4);
+  assert.equal(commitCount, 4);
 
   // Startup #2 & #3 (simulating application restarts / multiple Render instances)
   const repo2 = new PostgresRepository(sim.pool);
@@ -279,11 +281,11 @@ test('Fresh database runs 0001, 0002, and 0003 atomically and repeated startups 
   assert.equal(status3.postgresConnected, true);
 
   // Zero additional migration SQL executions across repeated startups
-  assert.equal(sim.migrationSqlExecutions.length, 3);
+  assert.equal(sim.migrationSqlExecutions.length, 4);
   assert.ok(sim.releaseCalls.every((r) => r === undefined));
 });
 
-test('Pre-existing Render database (0001 + 0002 present, schema_migrations empty) adopts 0001 & 0002 and runs ONLY 0003', async () => {
+test('Pre-existing Render database (0001 + 0002 present, schema_migrations empty) adopts 0001 & 0002 and runs ONLY 0003 and 0004', async () => {
   const existing0001And0002 = buildSnapshotForMigrations([
     '0001_initial_schema.sql',
     '0002_service_expansion.sql',
@@ -299,9 +301,10 @@ test('Pre-existing Render database (0001 + 0002 present, schema_migrations empty
   const status1 = await repo1.getStorageStatus();
   assert.equal(status1.postgresConnected, true);
 
-  // 0001 and 0002 were adopted (NOT re-executed), and ONLY 0003 ran!
-  assert.equal(sim.migrationSqlExecutions.length, 1);
+  // 0001 and 0002 were adopted (NOT re-executed), and ONLY 0003 and 0004 ran!
+  assert.equal(sim.migrationSqlExecutions.length, 2);
   assert.ok(sim.migrationSqlExecutions[0].includes('0003'));
+  assert.ok(sim.migrationSqlExecutions[1].includes('0004'));
 
   assert.deepEqual(
     sim.getCommittedMigrations().map((m) => ({ filename: m.filename, adopted: m.adopted })),
@@ -309,6 +312,7 @@ test('Pre-existing Render database (0001 + 0002 present, schema_migrations empty
       { filename: '0001_initial_schema.sql', adopted: true },
       { filename: '0002_service_expansion.sql', adopted: true },
       { filename: '0003_user_profile_fields.sql', adopted: false },
+      { filename: '0004_auth_security_upgrade.sql', adopted: false },
     ],
   );
 
@@ -316,14 +320,15 @@ test('Pre-existing Render database (0001 + 0002 present, schema_migrations empty
   const repo2 = new PostgresRepository(sim.pool);
   const status2 = await repo2.getStorageStatus();
   assert.equal(status2.postgresConnected, true);
-  assert.equal(sim.migrationSqlExecutions.length, 1);
+  assert.equal(sim.migrationSqlExecutions.length, 2);
 });
 
-test('Fully migrated pre-existing database (0001 + 0002 + 0003 present, schema_migrations empty) adopts all 3 and runs zero SQL', async () => {
+test('Fully migrated pre-existing database (0001–0004 present, schema_migrations empty) adopts all 4 and runs zero SQL', async () => {
   const fullSnapshot = buildSnapshotForMigrations([
     '0001_initial_schema.sql',
     '0002_service_expansion.sql',
     '0003_user_profile_fields.sql',
+    '0004_auth_security_upgrade.sql',
   ]);
   const sim = createStatefulMockPgPool({ initialSnapshot: fullSnapshot });
   const client = await sim.pool.connect();
@@ -333,6 +338,7 @@ test('Fully migrated pre-existing database (0001 + 0002 + 0003 present, schema_m
     '0001_initial_schema.sql',
     '0002_service_expansion.sql',
     '0003_user_profile_fields.sql',
+    '0004_auth_security_upgrade.sql',
   ]);
   assert.deepEqual(summary.applied, []);
   assert.equal(sim.migrationSqlExecutions.length, 0);

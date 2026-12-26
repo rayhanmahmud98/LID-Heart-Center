@@ -52,6 +52,10 @@ export const PRIVILEGED_FORBIDDEN_PROFILE_FIELDS = [
   'securityFlags',
   'profilePhotoPath',
   'profilePhotoMime',
+  'mustChangePassword',
+  'must_change_password',
+  'emailVerifiedAt',
+  'email_verified_at',
 ] as const;
 
 export function normalizeEmail(raw: string): string {

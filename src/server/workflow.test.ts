@@ -5,17 +5,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Pool, PoolClient } from 'pg';
 import { createApiApp } from './app.ts';
-import { computeSha256, verifyPassword } from './crypto.ts';
+import { computeSha256, hashPassword, verifyPassword } from './crypto.ts';
 import { resolvePostgresEnvConfig } from '../db/pool.ts';
-import { buildDemoDataset, buildProductionDataset, upcastBackupSnapshot } from './seed/demoData.ts';
-import { setRepositoryForTesting } from './store/index.ts';
+import { buildDemoDataset, buildInitialDataset, buildProductionDataset, upcastBackupSnapshot } from './seed/demoData.ts';
+import { getRepository, isProductionRuntime, setRepositoryForTesting } from './store/index.ts';
 import { MemoryPreviewRepository } from './store/memoryStore.ts';
 import { PostgresRepository } from './store/postgresStore.ts';
+
 import { bdtToPaisa, calculateRemainingBalancePaisa } from '../shared/money.ts';
 import { countCompletedProgress, validateSessionStateTransition, validateTreatmentCompletion } from '../shared/eecpRules.ts';
 import { validateAppointmentSlot } from '../shared/scheduling.ts';
 import { addCalendarDaysIso, addCalendarMonthsIso, getDhakaDateIso } from '../shared/date.ts';
 import { assertUserModificationAllowed, toCanonicalRole } from '../shared/rbac.ts';
+
+const TEST_FIXTURE_PASSWORD = 'WorkflowFixture#2026';
+const TEST_FIXTURE_HASH = hashPassword(TEST_FIXTURE_PASSWORD);
+
+function createFixtureRepo(): MemoryPreviewRepository {
+  const ds = buildDemoDataset();
+  ds.users = ds.users.map((u) => ({ ...u, passwordHash: TEST_FIXTURE_HASH }));
+  return new MemoryPreviewRepository(ds);
+}
 
 interface TestSession {
   cookieHeader: string;
@@ -34,7 +44,7 @@ function extractTestSession(res: Response, data: Record<string, any>): TestSessi
 }
 
 test('Transactional rollback restores state on EECP duplicate completed session failure', async () => {
-  const repo = new MemoryPreviewRepository();
+  const repo = createFixtureRepo();
 
   // Attempt to record duplicate session #1 as Completed on trt-3 (already has 1..28 Completed)
   await assert.rejects(
@@ -63,7 +73,7 @@ test('Transactional rollback restores state on EECP duplicate completed session 
 });
 
 test('Payment duplicate External TrxID is rejected across Pending, Verified, and Rejected', async () => {
-  const repo = new MemoryPreviewRepository();
+  const repo = createFixtureRepo();
 
   // pay-6 has providerId='mfs-1', externalTrxId='BKH5T8L99P', status='Pending Verification'
   await assert.rejects(
@@ -104,7 +114,7 @@ test('Payment duplicate External TrxID is rejected across Pending, Verified, and
 });
 
 test('Financial balance ignores Pending and Rejected payments and includes Verified Refunds', async () => {
-  const repo = new MemoryPreviewRepository();
+  const repo = createFixtureRepo();
   await repo.withTransaction(async (tx) => {
     const trt2 = await tx.findTreatmentById('trt-2');
     assert.ok(trt2);
@@ -129,7 +139,7 @@ test('Financial balance ignores Pending and Rejected payments and includes Verif
 });
 
 test('Seeded demo dataset satisfies 35-session milestones, appointment conflicts, and Main Admin protection', async () => {
-  const repo = new MemoryPreviewRepository();
+  const repo = createFixtureRepo();
   await repo.withTransaction(async (tx) => {
     const treatments = await tx.listTreatments();
     const sessions = await tx.listSessions();
@@ -181,6 +191,8 @@ test('Seeded demo dataset satisfies 35-session milestones, appointment conflicts
 });
 
 test('HTTP API workflows enforce RBAC, Main Admin guard, EECP integrity, payment/refund rules, appointments, and audit trail', async () => {
+  const repo = createFixtureRepo();
+  setRepositoryForTesting(repo);
   const app = createApiApp({ disableRateLimit: true });
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -216,35 +228,29 @@ test('HTTP API workflows enforce RBAC, Main Admin guard, EECP integrity, payment
     const unauth = await api('/api/patients');
     assert.equal(unauth.status, 401);
 
-    // 2. Demo logins
-    const loginMain = await api('/api/auth/demo-login', {
+    // 2. Password logins (demo-login endpoint removed)
+    const removedDemoLogin = await api('/api/auth/demo-login', {
       method: 'POST',
       body: JSON.stringify({ userId: 'usr-main-1' }),
     });
-    assert.equal(loginMain.status, 200);
-    assert.equal(loginMain.data.token, undefined);
-    const mainToken = loginMain.session;
+    assert.equal(removedDemoLogin.status, 404);
 
-    const loginRec = await api('/api/auth/demo-login', {
-      method: 'POST',
-      body: JSON.stringify({ userId: 'usr-rec-1' }),
-    });
-    assert.equal(loginRec.status, 200);
-    const recToken = loginRec.session;
+    const passwordLogin = async (userId: string) => {
+      const target = await repo.withTransaction((tx) => tx.findUserById(userId));
+      assert.ok(target);
+      const res = await api('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email: target.email, password: TEST_FIXTURE_PASSWORD }),
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.data.token, undefined);
+      return res.session;
+    };
 
-    const loginSys = await api('/api/auth/demo-login', {
-      method: 'POST',
-      body: JSON.stringify({ userId: 'usr-sys-1' }),
-    });
-    assert.equal(loginSys.status, 200);
-    const sysToken = loginSys.session;
-
-    const loginMgr = await api('/api/auth/demo-login', {
-      method: 'POST',
-      body: JSON.stringify({ userId: 'usr-mgr-1' }),
-    });
-    assert.equal(loginMgr.status, 200);
-    const mgrToken = loginMgr.session;
+    const mainToken = await passwordLogin('usr-main-1');
+    const recToken = await passwordLogin('usr-rec-1');
+    const sysToken = await passwordLogin('usr-sys-1');
+    const mgrToken = await passwordLogin('usr-mgr-1');
 
     // 3. RBAC enforcement + audit trail on denied call
     const deniedUsers = await api('/api/admin/users', {}, recToken);
@@ -472,20 +478,20 @@ test('HTTP API workflows enforce RBAC, Main Admin guard, EECP integrity, payment
     const bkpCreate = await api('/api/settings/backups', { method: 'POST' }, mainToken);
     assert.equal(bkpCreate.status, 201);
 
-    // Reset demo data cleanly at end (verifying Main Admin authorization)
-    const badReset = await api(
+    // Demo reset endpoint is permanently removed (returns 404)
+    const removedResetSys = await api(
       '/api/settings/reset-demo',
       { method: 'POST', body: JSON.stringify({ confirmPhrase: 'RESET DEMO' }) },
       sysToken,
     );
-    assert.equal(badReset.status, 403);
+    assert.equal(removedResetSys.status, 404);
 
-    const goodReset = await api(
+    const removedResetMain = await api(
       '/api/settings/reset-demo',
       { method: 'POST', body: JSON.stringify({ confirmPhrase: 'RESET DEMO' }) },
       mainToken,
     );
-    assert.equal(goodReset.status, 200);
+    assert.equal(removedResetMain.status, 404);
 
     // 10. Non-settings role receives 403 on GET /api/settings (logged to audit), while Main Admin gets backups
     const settingsRec = await api('/api/settings', {}, recToken);
@@ -521,10 +527,11 @@ test('HTTP API workflows enforce RBAC, Main Admin guard, EECP integrity, payment
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve())),
     );
+    setRepositoryForTesting(null);
   }
 });
 
-test('PostgreSQL Drizzle schema and SQL migrations (0001 + 0002) define exact 27 tables, triggers, and matching indexes', () => {
+test('PostgreSQL Drizzle schema and SQL migrations (0001 + 0002 + 0004) define exact 30 tables, triggers, and matching indexes', () => {
   const schemaText = fs.readFileSync(path.resolve(process.cwd(), 'src/db/schema.ts'), 'utf8');
   const migration0001 = fs.readFileSync(
     path.resolve(process.cwd(), 'src/db/migrations/0001_initial_schema.sql'),
@@ -532,6 +539,10 @@ test('PostgreSQL Drizzle schema and SQL migrations (0001 + 0002) define exact 27
   );
   const migration0002 = fs.readFileSync(
     path.resolve(process.cwd(), 'src/db/migrations/0002_service_expansion.sql'),
+    'utf8',
+  );
+  const migration0004 = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/db/migrations/0004_auth_security_upgrade.sql'),
     'utf8',
   );
 
@@ -542,10 +553,14 @@ test('PostgreSQL Drizzle schema and SQL migrations (0001 + 0002) define exact 27
   const sqlTables0002 = Array.from(
     migration0002.matchAll(/CREATE TABLE IF NOT EXISTS\s+([a-z_]+)/g),
   ).map((m) => m[1]);
-  const combinedSqlTables = [...sqlTables0001, ...sqlTables0002];
+  const sqlTables0004 = Array.from(
+    migration0004.matchAll(/CREATE TABLE IF NOT EXISTS\s+([a-z_]+)/g),
+  ).map((m) => m[1]);
+  const combinedSqlTables = [...sqlTables0001, ...sqlTables0002, ...sqlTables0004];
 
   assert.equal(sqlTables0001.length, 20);
   assert.equal(sqlTables0002.length, 7);
+  assert.equal(sqlTables0004.length, 3);
   assert.deepEqual(sqlTables0002, [
     'cabins',
     'doctors',
@@ -555,13 +570,18 @@ test('PostgreSQL Drizzle schema and SQL migrations (0001 + 0002) define exact 27
     'diet_cards',
     'diet_daily_logs',
   ]);
-  assert.equal(schemaTables.length, 27);
+  assert.deepEqual(sqlTables0004, [
+    'email_verification_otps',
+    'password_reset_tokens',
+    'account_recovery_events',
+  ]);
+  assert.equal(schemaTables.length, 30);
   assert.deepEqual([...schemaTables].sort(), [...combinedSqlTables].sort());
 
   const schemaIndexes = Array.from(
     schemaText.matchAll(/(?:uniqueIndex|index)\(\s*'([^']+)'/g),
   ).map((m) => m[1]);
-  const combinedSql = `${migration0001}\n${migration0002}`;
+  const combinedSql = `${migration0001}\n${migration0002}\n${migration0004}`;
   const sqlIndexes = Array.from(
     combinedSql.matchAll(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS\s+([a-z_]+)/g),
   ).map((m) => m[1]);
@@ -660,7 +680,7 @@ test('Production seeding excludes demo patients/payments and isolates MAIN_ADMIN
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId: 'usr-main-1' }),
       });
-      assert.equal(demoRes.status, 403);
+      assert.equal(demoRes.status, 404);
 
       const loginRes = await fetch(`${base}/api/auth/login`, {
         method: 'POST',
@@ -681,7 +701,7 @@ test('Production seeding excludes demo patients/payments and isolates MAIN_ADMIN
         },
         body: JSON.stringify({ confirmPhrase: 'RESET DEMO' }),
       });
-      assert.equal(resetRes.status, 403);
+      assert.equal(resetRes.status, 404);
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve())),
@@ -896,7 +916,7 @@ test('PostgresRepository SQL layer acquires init/appointment locks, runs 0002 mi
 });
 
 test('Regression suite for DEF-01 through DEF-09 security, workflow, validation, and RBAC fixes', async () => {
-  const repo = new MemoryPreviewRepository();
+  const repo = createFixtureRepo();
   setRepositoryForTesting(repo);
   const app = createApiApp({ disableRateLimit: true });
   const server = http.createServer(app);
@@ -925,20 +945,22 @@ test('Regression suite for DEF-01 through DEF-09 security, workflow, validation,
       return { status: res.status, data, session: extractTestSession(res, data) };
     }
 
-    const demoLogin = async (userId: string) => {
-      const res = await api('/api/auth/demo-login', {
+    const passwordLogin = async (userId: string) => {
+      const target = await repo.withTransaction((tx) => tx.findUserById(userId));
+      assert.ok(target);
+      const res = await api('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ userId }),
+        body: JSON.stringify({ email: target.email, password: TEST_FIXTURE_PASSWORD }),
       });
       assert.equal(res.status, 200);
       return res.session;
     };
 
-    const mainToken = await demoLogin('usr-main-1');
-    const sysToken = await demoLogin('usr-sys-1');
-    const mgrToken = await demoLogin('usr-mgr-1');
-    const recToken = await demoLogin('usr-rec-1');
-    const accToken = await demoLogin('usr-acc-1');
+    const mainToken = await passwordLogin('usr-main-1');
+    const sysToken = await passwordLogin('usr-sys-1');
+    const mgrToken = await passwordLogin('usr-mgr-1');
+    const recToken = await passwordLogin('usr-rec-1');
+    const accToken = await passwordLogin('usr-acc-1');
 
     // DEF-01: Blocked Super Admin mutations & unauthorized ADMIN creation persist in audit logs
     const blockPatchMain = await api(
@@ -978,7 +1000,8 @@ test('Regression suite for DEF-01 through DEF-09 security, workflow, validation,
     const mainUser = usersAfterGuards.data.users.find((u: any) => u.id === 'usr-main-1');
     assert.equal(mainUser.status, 'Active');
     assert.equal(mainUser.role, 'SUPER_ADMIN');
-    assert.ok(mainUser.permissions.includes('demo.reset'));
+    assert.ok(mainUser.permissions.includes('settings.manage'));
+    assert.equal(mainUser.permissions.includes('demo.reset'), false);
 
     const failureLogs = await api('/api/audit-logs?result=FAILURE', {}, mainToken);
     assert.equal(failureLogs.status, 200);
@@ -1244,7 +1267,7 @@ test('Regression suite for DEF-01 through DEF-09 security, workflow, validation,
 });
 
 test('Phase 1 MemoryPreviewRepository manages Cabins, Doctors, ExpenseCategories, Detox, DietCards, and v1->v2 upcasting', async () => {
-  const repo = new MemoryPreviewRepository();
+  const repo = createFixtureRepo();
 
   await repo.withTransaction(async (tx) => {
     const cabins = await tx.listCabins();
@@ -1480,7 +1503,7 @@ test('Phase 1 MemoryPreviewRepository manages Cabins, Doctors, ExpenseCategories
 });
 
 test('Phase 2 HTTP API enforces 4-role RBAC boundaries, SUPER_ADMIN governance, and EECP v2 36-session 20m/40m/60m protocol', async () => {
-  const repo = new MemoryPreviewRepository();
+  const repo = createFixtureRepo();
   setRepositoryForTesting(repo);
   const app = createApiApp({ disableRateLimit: true });
   const server = http.createServer(app);
@@ -1509,30 +1532,28 @@ test('Phase 2 HTTP API enforces 4-role RBAC boundaries, SUPER_ADMIN governance, 
       return { status: res.status, data, session: extractTestSession(res, data) };
     }
 
-    // 1. Bootstrap exposes strictly the 4 canonical roles
+    // 1. Bootstrap status omits demo accounts completely
     const boot = await api('/api/auth/bootstrap-status');
     assert.equal(boot.status, 200);
-    assert.ok(
-      boot.data.demoAccounts.every((a: any) =>
-        ['SUPER_ADMIN', 'ADMIN', 'MANAGER', 'EMPLOYEE'].includes(a.role),
-      ),
-    );
+    assert.equal('demoAccounts' in boot.data, false);
 
-    const demoLogin = async (userId: string) => {
-      const res = await api('/api/auth/demo-login', {
+    const passwordLogin = async (userId: string) => {
+      const target = await repo.withTransaction((tx) => tx.findUserById(userId));
+      assert.ok(target);
+      const res = await api('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ userId }),
+        body: JSON.stringify({ email: target.email, password: TEST_FIXTURE_PASSWORD }),
       });
       assert.equal(res.status, 200);
       return res.session;
     };
 
-    const superToken = await demoLogin('usr-main-1');
-    const adminToken = await demoLogin('usr-sys-1');
-    const mgrToken = await demoLogin('usr-mgr-1');
-    const recToken = await demoLogin('usr-rec-1');
-    const accToken = await demoLogin('usr-acc-1');
-    const opToken = await demoLogin('usr-op-1');
+    const superToken = await passwordLogin('usr-main-1');
+    const adminToken = await passwordLogin('usr-sys-1');
+    const mgrToken = await passwordLogin('usr-mgr-1');
+    const recToken = await passwordLogin('usr-rec-1');
+    const accToken = await passwordLogin('usr-acc-1');
+    const opToken = await passwordLogin('usr-op-1');
 
     // 2. Owner-only governance blocks ADMIN while permitting SUPER_ADMIN
     const adminResetAdmin = await api(
@@ -1733,7 +1754,7 @@ test('Phase 2 HTTP API enforces 4-role RBAC boundaries, SUPER_ADMIN governance, 
 });
 
 test('Phase 3 HTTP API workflows: Detox, Diet Card, Doctors, Cabins, Machines, Expense Categories, Consultations, Multi-Service Billing & Reporting', async () => {
-  const repo = new MemoryPreviewRepository();
+  const repo = createFixtureRepo();
   setRepositoryForTesting(repo);
   const app = createApiApp({ disableRateLimit: true });
   const server = http.createServer(app);
@@ -1762,21 +1783,23 @@ test('Phase 3 HTTP API workflows: Detox, Diet Card, Doctors, Cabins, Machines, E
       return { status: res.status, data, session: extractTestSession(res, data) };
     }
 
-    const demoLogin = async (userId: string) => {
-      const res = await api('/api/auth/demo-login', {
+    const passwordLogin = async (userId: string) => {
+      const target = await repo.withTransaction((tx) => tx.findUserById(userId));
+      assert.ok(target);
+      const res = await api('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ userId }),
+        body: JSON.stringify({ email: target.email, password: TEST_FIXTURE_PASSWORD }),
       });
       assert.equal(res.status, 200);
       return res.session;
     };
 
-    const superToken = await demoLogin('usr-main-1'); // SUPER_ADMIN
-    const adminToken = await demoLogin('usr-sys-1');  // ADMIN
-    const mgrToken = await demoLogin('usr-mgr-1');    // MANAGER
-    const recToken = await demoLogin('usr-rec-1');    // EMPLOYEE (RECEPTIONIST)
-    const accToken = await demoLogin('usr-acc-1');    // EMPLOYEE (ACCOUNTANT)
-    const opToken = await demoLogin('usr-op-1');      // EMPLOYEE (OPERATOR)
+    const superToken = await passwordLogin('usr-main-1'); // SUPER_ADMIN
+    const adminToken = await passwordLogin('usr-sys-1');  // ADMIN
+    const mgrToken = await passwordLogin('usr-mgr-1');    // MANAGER
+    const recToken = await passwordLogin('usr-rec-1');    // EMPLOYEE (RECEPTIONIST)
+    const accToken = await passwordLogin('usr-acc-1');    // EMPLOYEE (ACCOUNTANT)
+    const opToken = await passwordLogin('usr-op-1');      // EMPLOYEE (OPERATOR)
     const today = getDhakaDateIso(0);
 
     // 1. Master Catalog RBAC boundaries (ADMIN blocked 403 from Doctors, Cabins, Machines, Expense Categories)
@@ -3209,7 +3232,7 @@ test('PostgresRepository logs connection/initialization errors server-side while
     const address = server.address();
     assert.ok(address && typeof address === 'object');
     const res = await fetch(`http://127.0.0.1:${address.port}/api/health`);
-    assert.equal(res.status, 200);
+    assert.equal(res.status, 503);
     const body = (await res.json()) as {
       ok: boolean;
       service: string;
@@ -3217,22 +3240,24 @@ test('PostgresRepository logs connection/initialization errors server-side while
         mode: string;
         postgresConfigured: boolean;
         postgresConnected: boolean;
+        runtimeEnvironment: string;
         environmentMode: string;
         notice: string;
       };
     };
 
-    assert.deepEqual(body, {
-      ok: true,
-      service: 'lid-heart-center-erp',
-      storage: {
-        mode: 'postgresql',
-        postgresConfigured: true,
-        postgresConnected: false,
-        environmentMode: 'production',
-        notice: 'PostgreSQL is configured but currently unreachable.',
-      },
-    });
+    assert.equal(body.ok, false);
+    assert.equal(body.service, 'lid-heart-center-erp');
+    assert.equal(body.storage.mode, 'postgresql');
+    assert.equal(body.storage.postgresConfigured, true);
+    assert.equal(body.storage.postgresConnected, false);
+    assert.ok(['preview', 'development', 'production'].includes(body.storage.runtimeEnvironment));
+    assert.equal(
+      body.storage.notice,
+      body.storage.runtimeEnvironment === 'production'
+        ? 'Production database unavailable. Contact your system administrator.'
+        : 'PostgreSQL is configured but currently unreachable.',
+    );
 
     // Public API response must not expose internal DB error details
     const rawBody = JSON.stringify(body);
@@ -3262,6 +3287,111 @@ test('PostgresRepository logs connection/initialization errors server-side while
       server.close((err) => (err ? reject(err) : resolve())),
     );
     setRepositoryForTesting(null);
+  }
+});
+
+test('Production runtime refuses MemoryPreviewRepository fallback and buildInitialDataset always seeds clean production data', async () => {
+  const prevNodeEnv = process.env['NODE_ENV'];
+  const prevAppEnv = process.env['APP_ENV'];
+  const prevErpMode = process.env['ERP_ENV_MODE'];
+  const prevAppUrl = process.env['APP_URL'];
+  const prevDbUrl = process.env['DATABASE_URL'];
+  const prevPgHost = process.env['PGHOST'];
+  const prevPgDb = process.env['PGDATABASE'];
+  const prevPgUser = process.env['PGUSER'];
+  const prevPgPass = process.env['PGPASSWORD'];
+
+  try {
+    // 1. buildInitialDataset never returns demo staff, patients, or financial data even outside production env vars
+    delete process.env['APP_ENV'];
+    delete process.env['ERP_ENV_MODE'];
+    delete process.env['APP_URL'];
+    process.env['NODE_ENV'] = 'development';
+    const initial = buildInitialDataset();
+    assert.equal(initial.settings.environmentMode, 'production');
+    assert.equal(initial.users.length, 1);
+    assert.equal(initial.users[0].email, 'owner@lidheartcenter.com');
+    assert.equal(initial.patients.length, 0);
+    assert.equal(initial.payments.length, 0);
+    assert.equal(initial.expenses.length, 0);
+    assert.equal(initial.seminars.length, 0);
+
+    // 2. Explicit APP_ENV=production without PostgreSQL config refuses in-memory fallback and returns safe 503
+    delete process.env['DATABASE_URL'];
+    delete process.env['PGHOST'];
+    delete process.env['PGDATABASE'];
+    delete process.env['PGUSER'];
+    delete process.env['PGPASSWORD'];
+    process.env['APP_ENV'] = 'production';
+    process.env['NODE_ENV'] = 'production';
+    assert.equal(isProductionRuntime(), true);
+
+    setRepositoryForTesting(null);
+    const repo = getRepository();
+    const status = await repo.getStorageStatus();
+    assert.equal(status.mode, 'postgresql');
+    assert.equal(status.postgresConfigured, false);
+    assert.equal(status.postgresConnected, false);
+    assert.equal(status.runtimeEnvironment, 'production');
+    assert.equal(status.environmentMode, 'production');
+    assert.equal(status.notice, 'Production database unavailable. Contact your system administrator.');
+
+    const app = createApiApp({ disableRateLimit: true });
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address();
+      assert.ok(address && typeof address === 'object');
+      const base = `http://127.0.0.1:${address.port}`;
+
+      const healthRes = await fetch(`${base}/api/health`);
+      assert.equal(healthRes.status, 503);
+      const healthBody = (await healthRes.json()) as {
+        ok: boolean;
+        storage: { mode: string; postgresConnected: boolean; runtimeEnvironment: string };
+      };
+      assert.equal(healthBody.ok, false);
+      assert.equal(healthBody.storage.mode, 'postgresql');
+      assert.equal(healthBody.storage.postgresConnected, false);
+      assert.equal(healthBody.storage.runtimeEnvironment, 'production');
+
+      const bootRes = await fetch(`${base}/api/auth/bootstrap-status`);
+      assert.equal(bootRes.status, 503);
+      const bootBody = (await bootRes.json()) as Record<string, any>;
+      assert.equal(bootBody.serviceUnavailable, true);
+      assert.equal('demoAccounts' in bootBody, false);
+
+      const loginRes = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({ email: 'owner@lidheartcenter.com', password: 'AnyPassword#1' }),
+      });
+      assert.equal(loginRes.status, 503);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
+  } finally {
+    setRepositoryForTesting(null);
+    if (prevNodeEnv === undefined) delete process.env['NODE_ENV'];
+    else process.env['NODE_ENV'] = prevNodeEnv;
+    if (prevAppEnv === undefined) delete process.env['APP_ENV'];
+    else process.env['APP_ENV'] = prevAppEnv;
+    if (prevErpMode === undefined) delete process.env['ERP_ENV_MODE'];
+    else process.env['ERP_ENV_MODE'] = prevErpMode;
+    if (prevAppUrl === undefined) delete process.env['APP_URL'];
+    else process.env['APP_URL'] = prevAppUrl;
+    if (prevDbUrl === undefined) delete process.env['DATABASE_URL'];
+    else process.env['DATABASE_URL'] = prevDbUrl;
+    if (prevPgHost === undefined) delete process.env['PGHOST'];
+    else process.env['PGHOST'] = prevPgHost;
+    if (prevPgDb === undefined) delete process.env['PGDATABASE'];
+    else process.env['PGDATABASE'] = prevPgDb;
+    if (prevPgUser === undefined) delete process.env['PGUSER'];
+    else process.env['PGUSER'] = prevPgUser;
+    if (prevPgPass === undefined) delete process.env['PGPASSWORD'];
+    else process.env['PGPASSWORD'] = prevPgPass;
   }
 });
 

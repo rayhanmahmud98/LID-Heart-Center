@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { computeCsrfToken, hashSessionToken } from '../crypto.ts';
-import { getRepository } from '../store/index.ts';
+import {
+  SERVICE_UNAVAILABLE_MESSAGE,
+  getRepository,
+  isDatabaseUnavailableError,
+} from '../store/index.ts';
 import type { StoredUserRecord } from '../seed/demoData.ts';
 import {
   hasAnyPermission,
@@ -110,8 +114,14 @@ function timingSafeHexEqual(a: string, b: string): boolean {
 
 const CSRF_BOOTSTRAP_PATHS = new Set([
   '/auth/login',
-  '/auth/demo-login',
-  '/auth/claim-main-admin',
+  '/auth/setup',
+]);
+
+const MUST_CHANGE_PASSWORD_ALLOWED_PATHS = new Set([
+  '/api/auth/me',
+  '/api/auth/session',
+  '/api/auth/logout',
+  '/api/auth/change-password',
 ]);
 
 export async function csrfProtect(
@@ -231,6 +241,8 @@ export function sanitizeUser(u: StoredUserRecord): UserRecord {
     emergencyContactPhone: safe.emergencyContactPhone ?? '',
     profilePhotoUrl: profilePhotoPath ? `/api/auth/profile/photo?v=${photoVersion}` : null,
     profilePhotoUpdatedAt: safe.profilePhotoUpdatedAt ?? null,
+    mustChangePassword: Boolean(safe.mustChangePassword),
+    emailVerifiedAt: safe.emailVerifiedAt ?? null,
   };
 }
 
@@ -334,8 +346,22 @@ export async function requireAuth(
     req.authUser = resolved.user;
     req.authTokenHash = resolved.tokenHash;
     req.authSource = resolved.authSource;
+
+    const cleanPath = (req.originalUrl || req.url || '').split('?')[0];
+    if (resolved.user.mustChangePassword && !MUST_CHANGE_PASSWORD_ALLOWED_PATHS.has(cleanPath)) {
+      res.status(403).json({
+        error: 'You must change your temporary password before accessing the ERP.',
+        code: 'MUST_CHANGE_PASSWORD',
+      });
+      return;
+    }
+
     next();
   } catch (err) {
+    if (isDatabaseUnavailableError(err)) {
+      res.status(503).json({ error: SERVICE_UNAVAILABLE_MESSAGE });
+      return;
+    }
     console.error('Auth verification error:', err);
     res.status(500).json({ error: 'Unable to verify session.' });
   }

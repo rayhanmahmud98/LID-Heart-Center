@@ -14,10 +14,12 @@ import {
 import { getRepository } from '../store/index.ts';
 import { nextSequenceFromCodes } from '../../shared/date.ts';
 import { bdtToPaisa } from '../../shared/money.ts';
+import { validateNewPasswordPolicy } from '../../shared/profileRules.ts';
 import {
   ALL_PERMISSIONS,
   assertPermissionAssignmentAllowed,
   assertUserModificationAllowed,
+  canResetUserPassword,
   getDefaultPermissionsForRole,
   hasPermission,
   isSuperAdmin,
@@ -48,7 +50,8 @@ const userUpdateSchema = z.object({
 });
 
 const resetPasswordSchema = z.object({
-  newPassword: z.string().min(8, 'Password must be at least 8 characters'),
+  newPassword: z.string().min(8, 'Password must be at least 8 characters').max(128),
+  confirmPassword: z.string().optional(),
 });
 
 router.get('/staff', requireAuth, requirePermission('staff.view', 'Staff'), async (req: AuthenticatedRequest, res) => {
@@ -486,15 +489,51 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.e
     return;
   }
 
+  if (
+    parsed.data.confirmPassword !== undefined &&
+    parsed.data.confirmPassword !== parsed.data.newPassword
+  ) {
+    res.status(400).json({ error: 'New password and confirmation password do not match.' });
+    return;
+  }
+
+  const policyError = validateNewPasswordPolicy(parsed.data.newPassword);
+  if (policyError) {
+    res.status(400).json({ error: policyError });
+    return;
+  }
+
   const repo = getRepository();
   const actor = req.authUser!;
+  const ip = getClientIp(req);
 
   try {
     await repo.withTransaction(async (tx) => {
       const target = await tx.findUserById(String(req.params.id));
       if (!target) throw new Error('User not found.');
-      if (isSuperAdmin(target) && !isSuperAdmin(actor)) {
-        const msg = 'Forbidden: Only the Super Admin can reset the Super Admin password.';
+
+      if (target.id === actor.id) {
+        const msg =
+          'Forbidden: You cannot reset your own password through administrative reset. Use My Profile to change your password.';
+        throw new GuardBlockedError(
+          msg,
+          buildAuditLog({
+            user: actor,
+            action: 'ACCESS_DENIED',
+            module: 'Administration',
+            recordType: 'User',
+            recordId: target.id,
+            description: `Blocked self-service administrative password reset attempt by ${actor.name}.`,
+            success: false,
+            reason: msg,
+            ipAddress: ip,
+          }),
+        );
+      }
+
+      if (isSuperAdmin(target)) {
+        const msg =
+          'Forbidden: Super Admin password cannot be reset by another user. Use Super Admin recovery.';
         throw new GuardBlockedError(
           msg,
           buildAuditLog({
@@ -506,12 +545,17 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.e
             description: `Blocked unauthorized password reset attempt on ${target.name} (${target.role}).`,
             success: false,
             reason: msg,
-            ipAddress: getClientIp(req),
+            ipAddress: ip,
           }),
         );
       }
-      if (toCanonicalRole(target.role) === 'ADMIN' && !isSuperAdmin(actor)) {
-        const msg = 'Forbidden: Only the Super Admin may reset Admin account passwords.';
+
+      if (!canResetUserPassword(actor, target)) {
+        const actorRole = toCanonicalRole(actor.role);
+        const msg =
+          actorRole === 'ADMIN'
+            ? 'Forbidden: Only the Super Admin may reset Admin account passwords.'
+            : 'Forbidden: Your role does not have permission to reset staff passwords.';
         throw new GuardBlockedError(
           msg,
           buildAuditLog({
@@ -520,14 +564,20 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.e
             module: 'Administration',
             recordType: 'User',
             recordId: target.id,
-            description: `Blocked unauthorized Admin password reset attempt on ${target.name}.`,
+            description: `Blocked unauthorized password reset attempt by ${actor.name} (${actorRole}) on ${target.name} (${target.role}).`,
             success: false,
             reason: msg,
-            ipAddress: getClientIp(req),
+            ipAddress: ip,
           }),
         );
       }
-      await tx.updateUser({ ...target, passwordHash: hashPassword(parsed.data.newPassword) });
+
+      await tx.updateUser({
+        ...target,
+        passwordHash: hashPassword(parsed.data.newPassword),
+        mustChangePassword: true,
+      });
+      await tx.revokeUserSessions(target.id);
       await tx.insertAuditLog(
         buildAuditLog({
           user: actor,
@@ -535,14 +585,25 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.e
           module: 'Administration',
           recordType: 'User',
           recordId: target.id,
-          description: `Reset password for user ${target.name} (${target.userCode}).`,
+          description: `Reset password for user ${target.name} (${target.userCode}) and flagged account for mandatory password change.`,
           success: true,
-          ipAddress: getClientIp(req),
+          ipAddress: ip,
+        }),
+      );
+      await tx.insertAuditLog(
+        buildAuditLog({
+          user: actor,
+          action: 'SESSION_REVOKED',
+          module: 'Auth',
+          recordType: 'UserSession',
+          recordId: target.id,
+          description: `All active sessions revoked for ${target.name} (${target.userCode}) after administrative password reset.`,
+          success: true,
+          ipAddress: ip,
         }),
       );
     });
-    await repo.revokeUserSessions(String(req.params.id));
-    res.json({ ok: true });
+    res.json({ ok: true, mustChangePassword: true });
   } catch (err) {
     if (err instanceof GuardBlockedError) {
       await repo.appendAuditLog(err.auditEvent);

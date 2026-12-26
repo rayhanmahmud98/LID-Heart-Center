@@ -1895,6 +1895,9 @@ export function buildProductionDataset(): ErpDataset {
   const nowIso = new Date().toISOString();
   const envMainPass = process.env['MAIN_ADMIN_INITIAL_PASSWORD'];
   const mainAdminClaimed = Boolean(envMainPass && envMainPass.length >= 8);
+  const envMainEmail = process.env['MAIN_ADMIN_EMAIL']?.trim().toLowerCase();
+  const initialOwnerEmail =
+    mainAdminClaimed && envMainEmail ? envMainEmail : 'owner@lidheartcenter.com';
 
   const settings: ClinicSettings = {
     clinicName: 'LID Heart Center',
@@ -1926,7 +1929,7 @@ export function buildProductionDataset(): ErpDataset {
       id: 'usr-main-1',
       userCode: 'USR-001',
       name: 'Dr. Mahmudul Hasan',
-      email: 'owner@lidheartcenter.com',
+      email: initialOwnerEmail,
       phone: '01711220001',
       role: 'SUPER_ADMIN',
       legacyRole: 'MAIN_ADMIN',
@@ -1934,6 +1937,8 @@ export function buildProductionDataset(): ErpDataset {
       isMainAdmin: true,
       status: 'Active',
       passwordHash: mainAdminClaimed && envMainPass ? hashPassword(envMainPass) : '',
+      mustChangePassword: false,
+      emailVerifiedAt: mainAdminClaimed ? nowIso : null,
       createdAt: nowIso,
       lastLogin: null,
     },
@@ -2038,5 +2043,5 @@ export function buildProductionDataset(): ErpDataset {
 }
 
 export function buildInitialDataset(): ErpDataset {
-  return process.env['ERP_ENV_MODE'] === 'production' ? buildProductionDataset() : buildDemoDataset();
+  return buildProductionDataset();
 }

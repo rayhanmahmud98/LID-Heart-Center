@@ -5,11 +5,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Pool, PoolClient } from 'pg';
 import { createApiApp } from './app.ts';
-import { hashSessionToken } from './crypto.ts';
+import { hashPassword, hashSessionToken } from './crypto.ts';
+import { buildDemoDataset } from './seed/demoData.ts';
 import { setRepositoryForTesting } from './store/index.ts';
 import { MemoryPreviewRepository } from './store/memoryStore.ts';
 import { PostgresRepository } from './store/postgresStore.ts';
 import { addCalendarDaysIso, getDhakaDateIso } from '../shared/date.ts';
+
+const FIXTURE_PASSWORD = 'TestFixturePassword#2026';
+const FIXTURE_PASSWORD_HASH = hashPassword(FIXTURE_PASSWORD);
+
+function createFixtureRepo(): MemoryPreviewRepository {
+  const ds = buildDemoDataset();
+  ds.users = ds.users.map((u) => ({ ...u, passwordHash: FIXTURE_PASSWORD_HASH }));
+  return new MemoryPreviewRepository(ds);
+}
 
 function extractCookieJar(res: Response) {
   const rawList = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
@@ -23,7 +33,7 @@ function extractCookieJar(res: Response) {
 }
 
 test('Phase 5 Auth Security: HttpOnly/SameSite/Partitioned cookies, reload persistence (/me), CSRF enforcement, logout & expiration', async () => {
-  const repo = new MemoryPreviewRepository();
+  const repo = createFixtureRepo();
   setRepositoryForTesting(repo);
   const app = createApiApp({ disableRateLimit: true });
   const server = http.createServer(app);
@@ -35,14 +45,14 @@ test('Phase 5 Auth Security: HttpOnly/SameSite/Partitioned cookies, reload persi
     const baseUrl = `http://127.0.0.1:${address.port}`;
 
     // 1. HTTPS proxy request emits HttpOnly + Secure + SameSite=None + Partitioned, without leaking session token in JSON
-    const httpsLogin = await fetch(`${baseUrl}/api/auth/demo-login`, {
+    const httpsLogin = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Forwarded-Proto': 'https',
         'X-Requested-With': 'XMLHttpRequest',
       },
-      body: JSON.stringify({ userId: 'usr-main-1' }),
+      body: JSON.stringify({ email: 'owner@lidheartcenter.com', password: FIXTURE_PASSWORD }),
     });
     assert.equal(httpsLogin.status, 200);
     const httpsJson = (await httpsLogin.json()) as Record<string, any>;
@@ -61,10 +71,12 @@ test('Phase 5 Auth Security: HttpOnly/SameSite/Partitioned cookies, reload persi
     assert.ok(!/HttpOnly/i.test(csrfCookieAttr));
 
     // 2. HTTP localhost login emits HttpOnly; SameSite=Lax and restores session across simulated page reload (/api/auth/me)
-    const localLogin = await fetch(`${baseUrl}/api/auth/demo-login`, {
+    const recUser = await repo.withTransaction((tx) => tx.findUserById('usr-rec-1'));
+    assert.ok(recUser);
+    const localLogin = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-      body: JSON.stringify({ userId: 'usr-rec-1' }),
+      body: JSON.stringify({ email: recUser.email, password: FIXTURE_PASSWORD }),
     });
     assert.equal(localLogin.status, 200);
     const localJson = (await localLogin.json()) as Record<string, any>;
@@ -184,7 +196,7 @@ test('Phase 5 Auth Security: HttpOnly/SameSite/Partitioned cookies, reload persi
 });
 
 test('Phase 5 RBAC Least-Privilege & Clinical/CRM Bug-Fix Verification', async () => {
-  const repo = new MemoryPreviewRepository();
+  const repo = createFixtureRepo();
   setRepositoryForTesting(repo);
   const app = createApiApp({ disableRateLimit: true });
   const server = http.createServer(app);
@@ -196,10 +208,12 @@ test('Phase 5 RBAC Least-Privilege & Clinical/CRM Bug-Fix Verification', async (
     const baseUrl = `http://127.0.0.1:${address.port}`;
 
     const signIn = async (userId: string) => {
-      const res = await fetch(`${baseUrl}/api/auth/demo-login`, {
+      const target = await repo.withTransaction((tx) => tx.findUserById(userId));
+      assert.ok(target);
+      const res = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-        body: JSON.stringify({ userId }),
+        body: JSON.stringify({ email: target.email, password: FIXTURE_PASSWORD }),
       });
       assert.equal(res.status, 200);
       const data = (await res.json()) as Record<string, any>;

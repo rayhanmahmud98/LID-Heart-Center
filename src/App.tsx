@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { AppShell } from './components/AppShell.tsx';
 import { LoginPage } from './pages/LoginPage.tsx';
+import { ForcePasswordChangePage } from './pages/ForcePasswordChangePage.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { SeminarsPage } from './pages/SeminarsPage.tsx';
 import { PatientsPage } from './pages/PatientsPage.tsx';
@@ -78,6 +79,10 @@ function AuthenticatedRoutes() {
 
   if (!user) {
     return <LoginPage />;
+  }
+
+  if (user.mustChangePassword) {
+    return <ForcePasswordChangePage />;
   }
 
   return (
@@ -252,7 +257,7 @@ function AuthenticatedRoutes() {
         <Route
           path="/settings"
           element={
-            <RequirePermission anyPermissions={['settings.manage', 'backup.manage', 'demo.reset']}>
+            <RequirePermission anyPermissions={['settings.manage', 'backup.manage']}>
               <SettingsPage />
             </RequirePermission>
           }
