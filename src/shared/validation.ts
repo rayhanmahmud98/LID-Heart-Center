@@ -196,7 +196,14 @@ export const expenseCreateSchema = z.object({
   description: z.string().trim().min(3, 'Description is required').max(300),
   amountBdt: z.coerce.number().positive('Amount must be positive'),
   paymentMethod: z.enum(['Cash', 'bKash/MFS', 'Nagad/MFS', 'Bank Transfer', 'Card/POS', 'Other']),
+  cashSource: z.enum(['Counter Cash', 'Petty Cash']).default('Counter Cash'),
   paidTo: z.string().trim().min(2, 'Recipient is required').max(140),
+  payeePhone: z
+    .string()
+    .trim()
+    .max(30)
+    .default('')
+    .refine((v) => v === '' || /^[0-9+\-\s()]{6,25}$/.test(v), 'Enter a valid payee phone number'),
   reference: z.string().trim().max(120).default(''),
   notes: z.string().trim().max(500).default(''),
 });

@@ -30,6 +30,7 @@ import type {
   ServiceEnrollment,
   StaffProfile,
 } from '../../shared/types.ts';
+import type { DocumentSequenceType } from '../../shared/documentNumber.ts';
 
 export interface SessionRecord {
   id: string;
@@ -219,6 +220,10 @@ export interface IClinicTx {
   findPaymentById(id: string): Promise<Payment | null>;
   insertPayment(payment: Payment): Promise<void>;
   updatePayment(payment: Payment): Promise<void>;
+  recordPaymentPrint(
+    id: string,
+    printedAtIso: string,
+  ): Promise<{ payment: Payment; previousPrintCount: number } | null>;
 
   listInstallments(treatmentId?: string): Promise<InstallmentPlan[]>;
   findInstallmentById(id: string): Promise<InstallmentPlan | null>;
@@ -234,6 +239,15 @@ export interface IClinicTx {
   findExpenseById(id: string): Promise<Expense | null>;
   insertExpense(expense: Expense): Promise<void>;
   updateExpense(expense: Expense): Promise<void>;
+  recordExpensePrint(
+    id: string,
+    printedAtIso: string,
+  ): Promise<{ expense: Expense; previousPrintCount: number } | null>;
+
+  nextDailyDocumentSerial(
+    docType: DocumentSequenceType,
+    businessDateYyMmDd: string,
+  ): Promise<number>;
 
   listAuditLogs(limit?: number): Promise<AuditLog[]>;
   insertAuditLog(log: AuditLog): Promise<void>;

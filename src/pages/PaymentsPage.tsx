@@ -11,6 +11,11 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import { OFFICIAL_CLINIC_LOGO_URL } from '../components/ClinicLogo.tsx';
+import {
+  MoneyReceiptDocument,
+  type MoneyReceiptDocumentData,
+} from '../components/MoneyReceiptDocument.tsx';
+import { PrintDocumentShell } from '../components/PrintDocumentShell.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
   SERVICE_TYPE_LABELS,
@@ -23,6 +28,7 @@ import type {
   Appointment,
   AppointmentServiceType,
   BankProvider,
+  DocumentPrintMode,
   EecpTreatment,
   InstallmentPlan,
   MfsProvider,
@@ -62,29 +68,7 @@ interface PaymentsPayload {
   activeMfs: MfsProvider[];
 }
 
-interface ReceiptPayload {
-  clinicName: string;
-  clinicAddress: string;
-  clinicPhone: string;
-  receiptNumber: string;
-  paymentCode: string;
-  patientName: string;
-  patientCode: string;
-  patientPhone: string;
-  serviceType?: AppointmentServiceType;
-  paymentDatetime: string;
-  amountPaisa: number;
-  amountInWords: string;
-  paymentMethod: PaymentMethod;
-  providerName: string;
-  externalTrxId: string;
-  maskedSenderAccount: string;
-  previousBalancePaisa: number;
-  remainingBalancePaisa: number;
-  verificationStatus: string;
-  receivedByName: string;
-  verifiedByName: string | null;
-}
+type ReceiptPayload = MoneyReceiptDocumentData;
 
 type PaymentTab = 'pending' | 'verified' | 'rejected' | 'installments' | 'refunds';
 
@@ -318,6 +302,33 @@ export function PaymentsPage() {
       setReceipt(res.receipt);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load receipt.');
+    }
+  };
+
+  const handleRecordReceiptPrint = async (printMode: DocumentPrintMode) => {
+    if (!receipt) return;
+    try {
+      const res = await apiFetch<{
+        printCount: number;
+        isReprint: boolean;
+        printedAt: string;
+      }>(`/api/payments/${receipt.paymentId}/print`, {
+        method: 'POST',
+        body: JSON.stringify({ printMode }),
+      });
+      setReceipt((prev) =>
+        prev
+          ? {
+              ...prev,
+              printCount: res.printCount,
+              isReprint: res.isReprint,
+              lastPrintedAt: res.printedAt,
+            }
+          : prev,
+      );
+      return { printCount: res.printCount, isReprint: res.isReprint };
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to log receipt print event.');
     }
   };
 
@@ -1601,130 +1612,27 @@ export function PaymentsPage() {
         </div>
       )}
 
-      {/* Printable Official Clinic Receipt Modal */}
+      {/* Printable Official Clinic Cash Money Receipt (A4 Dual-Copy / Individual A5) */}
       {receipt && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-2xl w-full border border-slate-200 shadow-2xl overflow-hidden">
-            <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between no-print">
-              <span className="text-xs font-semibold text-slate-600">
-                Official Clinic Payment Receipt — {receipt.receiptNumber}
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#DC2626] text-white rounded-lg text-xs font-semibold"
-                >
-                  <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Print / Save PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setReceipt(null)}
-                  className="p-1 text-slate-500 hover:text-slate-900"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="p-8 space-y-5 text-xs text-slate-900">
-              <div className="flex items-center justify-between gap-4 border-b-2 border-[#DC2626] pb-4">
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <div className="w-20 h-20 p-1 rounded-lg border border-slate-200 bg-white flex items-center justify-center shrink-0">
-                    <img
-                      src={OFFICIAL_CLINIC_LOGO_URL}
-                      alt="LID Heart Center Official Logo"
-                      className="w-full h-full object-contain select-none"
-                    />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="font-display text-xl font-bold text-[#DC2626]">{receipt.clinicName}</h2>
-                    <p className="text-slate-600 mt-0.5">{receipt.clinicAddress}</p>
-                    <p className="text-slate-600">Phone: {receipt.clinicPhone}</p>
-                  </div>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className="text-sm font-bold tracking-wide uppercase text-slate-900">
-                    Money Receipt
-                  </div>
-                  <div className="font-mono font-bold text-[#DC2626] mt-0.5">{receipt.receiptNumber}</div>
-                  <div className="text-[11px] text-slate-500 font-mono">{receipt.paymentCode}</div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
-                <div>
-                  <div className="text-slate-500">Patient Name</div>
-                  <div className="font-bold text-sm">{receipt.patientName}</div>
-                  <div className="text-slate-600 font-mono">
-                    {receipt.patientCode} · {receipt.patientPhone}
-                  </div>
-                  <div className="text-[11px] text-slate-600 mt-1">
-                    Service: <strong>{SERVICE_TYPE_LABELS[receipt.serviceType ?? 'EECP']}</strong>
-                  </div>
-                </div>
-                <div className="text-right">
-                  <div className="text-slate-500">Payment Date &amp; Status</div>
-                  <div className="font-semibold">
-                    {receipt.paymentDatetime.replace('T', ' ').slice(0, 16)}
-                  </div>
-                  <div className="font-bold text-emerald-700">{receipt.verificationStatus}</div>
-                </div>
-              </div>
-
-              <table className="w-full border border-slate-200">
-                <thead className="bg-slate-100 text-slate-700">
-                  <tr>
-                    <th className="py-2 px-3 text-left">Payment Channel</th>
-                    <th className="py-2 px-3 text-left">External TrxID</th>
-                    <th className="py-2 px-3 text-right">Previous Balance</th>
-                    <th className="py-2 px-3 text-right">Amount Paid</th>
-                    <th className="py-2 px-3 text-right">Remaining Balance</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td className="py-3 px-3">
-                      <div className="font-semibold">{receipt.paymentMethod}</div>
-                      <div className="text-[11px] text-slate-500">{receipt.providerName}</div>
-                    </td>
-                    <td className="py-3 px-3 font-mono">{receipt.externalTrxId}</td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums">
-                      {formatBdt(receipt.previousBalancePaisa)}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono font-bold text-sm tabular-nums">
-                      {formatBdt(receipt.amountPaisa)}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono font-bold tabular-nums">
-                      {formatBdt(receipt.remainingBalancePaisa)}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-
-              <div className="p-3 border border-slate-200 rounded-lg bg-slate-50/70">
-                <span className="text-slate-500">Amount in Words: </span>
-                <strong className="text-slate-900">{receipt.amountInWords}</strong>
-              </div>
-
-              <div className="grid grid-cols-3 gap-6 pt-8 text-center">
-                <div className="border-t border-slate-300 pt-2">
-                  <div className="font-semibold">{receipt.receivedByName}</div>
-                  <div className="text-[11px] text-slate-500">Received By</div>
-                </div>
-                <div className="border-t border-slate-300 pt-2">
-                  <div className="font-semibold">{receipt.verifiedByName ?? 'Pending'}</div>
-                  <div className="text-[11px] text-slate-500">Verified By</div>
-                </div>
-                <div className="border-t border-slate-300 pt-2">
-                  <div className="font-semibold">Authorized Seal</div>
-                  <div className="text-[11px] text-slate-500">LID Heart Center</div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <PrintDocumentShell
+          title="Money Receipt"
+          documentNumber={receipt.receiptNumber}
+          defaultPrintMode={receipt.defaultPrintMode ?? 'a4-dual'}
+          isReprint={receipt.isReprint}
+          printCount={receipt.printCount}
+          leftCopyLabel="PATIENT COPY"
+          rightCopyLabel="OFFICE COPY"
+          singleCopyLabel="PATIENT COPY"
+          onBeforePrint={handleRecordReceiptPrint}
+          onClose={() => setReceipt(null)}
+          renderCopy={(copyLabel) => (
+            <MoneyReceiptDocument
+              data={receipt}
+              copyLabel={copyLabel}
+              fallbackLogoUrl={OFFICIAL_CLINIC_LOGO_URL}
+            />
+          )}
+        />
       )}
     </div>
   );

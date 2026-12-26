@@ -8,6 +8,7 @@ import {
   type StoredUserRecord,
 } from '../seed/demoData.ts';
 import { calculatePaymentDeadlineDate } from '../../shared/eecpRules.ts';
+import type { DocumentSequenceType } from '../../shared/documentNumber.ts';
 import type {
   AccountRecoveryEventRecord,
   Appointment,
@@ -52,6 +53,7 @@ export class MemoryPreviewRepository implements IClinicRepository {
   private resetTokens: PasswordResetTokenRecord[] = [];
   private recoveryEvents: AccountRecoveryEventRecord[] = [];
   private backupSnapshots = new Map<string, ErpDataset>();
+  private documentSequences = new Map<string, number>();
   private lockQueue: Promise<void> = Promise.resolve();
 
   constructor(initial?: ErpDataset) {
@@ -92,6 +94,7 @@ export class MemoryPreviewRepository implements IClinicRepository {
     await prev;
 
     const snapshot = clone(this.data);
+    const seqSnapshot = new Map(this.documentSequences);
     const tx = this.createTx(this.data);
     try {
       const result = await fn(tx);
@@ -99,6 +102,7 @@ export class MemoryPreviewRepository implements IClinicRepository {
     } catch (err) {
       // Atomic rollback on error
       this.data = snapshot;
+      this.documentSequences = seqSnapshot;
       throw err;
     } finally {
       release();
@@ -655,6 +659,19 @@ export class MemoryPreviewRepository implements IClinicRepository {
         if (idx === -1) throw new Error('Payment not found.');
         state.payments[idx] = clone(p);
       },
+      recordPaymentPrint: async (id, printedAtIso) => {
+        const idx = state.payments.findIndex((x) => x.id === id);
+        if (idx === -1) return null;
+        const current = state.payments[idx];
+        const previousPrintCount = current.printCount ?? 0;
+        const updated: Payment = {
+          ...current,
+          printCount: previousPrintCount + 1,
+          lastPrintedAt: printedAtIso,
+        };
+        state.payments[idx] = clone(updated);
+        return { payment: clone(updated), previousPrintCount };
+      },
 
       listInstallments: async (treatmentId) =>
         clone(
@@ -721,7 +738,29 @@ export class MemoryPreviewRepository implements IClinicRepository {
         state.expenses[idx] = {
           ...clone(e),
           categoryId: matchedCat?.id ?? e.categoryId ?? null,
+          cashSource: e.cashSource ?? 'Counter Cash',
+          payeePhone: e.payeePhone ?? '',
         };
+      },
+      recordExpensePrint: async (id, printedAtIso) => {
+        const idx = state.expenses.findIndex((x) => x.id === id);
+        if (idx === -1) return null;
+        const current = state.expenses[idx];
+        const previousPrintCount = current.printCount ?? 0;
+        const updated: Expense = {
+          ...current,
+          printCount: previousPrintCount + 1,
+          lastPrintedAt: printedAtIso,
+        };
+        state.expenses[idx] = clone(updated);
+        return { expense: clone(updated), previousPrintCount };
+      },
+
+      nextDailyDocumentSerial: async (docType: DocumentSequenceType, businessDateYyMmDd: string) => {
+        const key = `${docType}:${businessDateYyMmDd}`;
+        const next = (this.documentSequences.get(key) ?? 0) + 1;
+        this.documentSequences.set(key, next);
+        return next;
       },
 
       listAuditLogs: async (limit) =>

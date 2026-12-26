@@ -441,6 +441,18 @@ export function buildDemoDataset(): ErpDataset {
     requireFollowUpReminderAlerts: true,
     backupRetentionDays: 90,
     environmentMode: process.env['ERP_ENV_MODE'] === 'production' ? 'production' : 'demo',
+    logoUrl: '',
+    voucherPrefix: 'VCH',
+    receiptHeaderSubtitle: 'Non-Invasive Cardiology & EECP Center',
+    receiptFooterText:
+      'Thank you for your payment. Please keep this official cash receipt for your records.',
+    voucherFooterText:
+      'Official clinic disbursement voucher. Attach supporting bills/invoices to the Audit Copy.',
+    defaultPrintMode: 'a4-dual',
+    receiptSignatureLabel: 'Authorized Signature & Seal',
+    voucherPreparedLabel: 'PREPARED BY',
+    voucherReceivedLabel: 'RECEIVED BY',
+    voucherApprovedLabel: 'APPROVED BY',
   };
 
   const users: StoredUserRecord[] = [
@@ -1922,6 +1934,18 @@ export function buildProductionDataset(): ErpDataset {
     requireFollowUpReminderAlerts: true,
     backupRetentionDays: 90,
     environmentMode: 'production',
+    logoUrl: '',
+    voucherPrefix: 'VCH',
+    receiptHeaderSubtitle: 'Non-Invasive Cardiology & EECP Center',
+    receiptFooterText:
+      'Thank you for your payment. Please keep this official cash receipt for your records.',
+    voucherFooterText:
+      'Official clinic disbursement voucher. Attach supporting bills/invoices to the Audit Copy.',
+    defaultPrintMode: 'a4-dual',
+    receiptSignatureLabel: 'Authorized Signature & Seal',
+    voucherPreparedLabel: 'PREPARED BY',
+    voucherReceivedLabel: 'RECEIVED BY',
+    voucherApprovedLabel: 'APPROVED BY',
   };
 
   const users: StoredUserRecord[] = [

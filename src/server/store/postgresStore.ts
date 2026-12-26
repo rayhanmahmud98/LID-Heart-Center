@@ -14,6 +14,7 @@ import {
   type StoredUserRecord,
 } from '../seed/demoData.ts';
 import { calculatePaymentDeadlineDate } from '../../shared/eecpRules.ts';
+import type { DocumentSequenceType } from '../../shared/documentNumber.ts';
 import { normalizePermissions, toCanonicalRole } from '../../shared/rbac.ts';
 import type {
   AccountRecoveryEventRecord,
@@ -149,8 +150,11 @@ export class PostgresRepository implements IClinicRepository {
           patient_id_prefix, receipt_prefix, default_package_fee_paisa,
           max_sessions_per_package, default_session_durations, payment_deadline_days, free_consultation_days,
           session_timeout_minutes, enforce_duplicate_trx_id_check,
-          require_follow_up_reminder_alerts, backup_retention_days, environment_mode
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20,$21,$22)`,
+          require_follow_up_reminder_alerts, backup_retention_days, environment_mode,
+          logo_url, voucher_prefix, receipt_header_subtitle, receipt_footer_text,
+          voucher_footer_text, default_print_mode, receipt_signature_label,
+          voucher_prepared_label, voucher_received_label, voucher_approved_label
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)`,
         [
           s.clinicName,
           s.address,
@@ -174,6 +178,16 @@ export class PostgresRepository implements IClinicRepository {
           s.requireFollowUpReminderAlerts,
           s.backupRetentionDays,
           enforcedMode,
+          s.logoUrl ?? '',
+          s.voucherPrefix ?? 'VCH',
+          s.receiptHeaderSubtitle ?? 'Non-Invasive Cardiology & EECP Center',
+          s.receiptFooterText ?? 'Thank you for your payment. Please keep this official cash receipt for your records.',
+          s.voucherFooterText ?? 'Official clinic disbursement voucher. Attach supporting bills/invoices to the Audit Copy.',
+          s.defaultPrintMode ?? 'a4-dual',
+          s.receiptSignatureLabel ?? 'Authorized Signature & Seal',
+          s.voucherPreparedLabel ?? 'PREPARED BY',
+          s.voucherReceivedLabel ?? 'RECEIVED BY',
+          s.voucherApprovedLabel ?? 'APPROVED BY',
         ],
       );
     }
@@ -662,8 +676,8 @@ export class PostgresRepository implements IClinicRepository {
 
     for (const pay of data.payments) {
       await client.query(
-        `INSERT INTO payments (id, payment_code, receipt_number, patient_id, treatment_id, service_enrollment_id, service_type, appointment_id, payment_datetime, amount_paisa, payment_method, provider_type, provider_id, provider_snapshot, external_trx_id, masked_sender_account, previous_balance_paisa, remaining_balance_snapshot_paisa, received_by_id, received_by_name, verification_status, verified_by_id, verified_by_name, verified_at, rejection_reason, remarks, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`,
+        `INSERT INTO payments (id, payment_code, receipt_number, patient_id, treatment_id, service_enrollment_id, service_type, appointment_id, payment_datetime, amount_paisa, payment_method, provider_type, provider_id, provider_snapshot, external_trx_id, masked_sender_account, previous_balance_paisa, remaining_balance_snapshot_paisa, received_by_id, received_by_name, received_by_code, referring_doctor_name, print_count, last_printed_at, verification_status, verified_by_id, verified_by_name, verified_at, rejection_reason, remarks, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)`,
         [
           pay.id,
           pay.paymentCode,
@@ -685,6 +699,10 @@ export class PostgresRepository implements IClinicRepository {
           pay.remainingBalanceSnapshotPaisa,
           pay.receivedById,
           pay.receivedByName,
+          pay.receivedByCode ?? null,
+          pay.referringDoctorName ?? '',
+          pay.printCount ?? 0,
+          pay.lastPrintedAt ?? null,
           pay.verificationStatus,
           pay.verifiedById,
           pay.verifiedByName,
@@ -749,8 +767,8 @@ export class PostgresRepository implements IClinicRepository {
         data.expenseCategories.find((c) => c.name.toLowerCase() === String(exp.category).toLowerCase())?.id ??
         data.expenseCategories[data.expenseCategories.length - 1]?.id;
       await client.query(
-        `INSERT INTO expenses (id, expense_code, voucher_number, expense_date, category, category_id, description, amount_paisa, payment_method, paid_to, reference, recorded_by_id, recorded_by_name, approved_by_id, approved_by_name, approved_at, status, rejection_reason, notes, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+        `INSERT INTO expenses (id, expense_code, voucher_number, expense_date, category, category_id, description, amount_paisa, payment_method, cash_source, paid_to, payee_phone, reference, recorded_by_id, recorded_by_name, recorded_by_code, print_count, last_printed_at, approved_by_id, approved_by_name, approved_at, status, rejection_reason, notes, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
         [
           exp.id,
           exp.expenseCode,
@@ -761,10 +779,15 @@ export class PostgresRepository implements IClinicRepository {
           exp.description,
           exp.amountPaisa,
           exp.paymentMethod,
+          exp.cashSource ?? 'Counter Cash',
           exp.paidTo,
+          exp.payeePhone ?? '',
           exp.reference,
           exp.recordedById,
           exp.recordedByName,
+          exp.recordedByCode ?? null,
+          exp.printCount ?? 0,
+          exp.lastPrintedAt ?? null,
           exp.approvedById,
           exp.approvedByName,
           exp.approvedAt,
@@ -961,6 +984,20 @@ export class PostgresRepository implements IClinicRepository {
           requireFollowUpReminderAlerts: r.require_follow_up_reminder_alerts,
           backupRetentionDays: r.backup_retention_days,
           environmentMode: isProductionRuntime() ? 'production' : r.environment_mode,
+          logoUrl: r.logo_url ?? '',
+          voucherPrefix: r.voucher_prefix ?? 'VCH',
+          receiptHeaderSubtitle: r.receipt_header_subtitle ?? 'Non-Invasive Cardiology & EECP Center',
+          receiptFooterText:
+            r.receipt_footer_text ??
+            'Thank you for your payment. Please keep this official cash receipt for your records.',
+          voucherFooterText:
+            r.voucher_footer_text ??
+            'Official clinic disbursement voucher. Attach supporting bills/invoices to the Audit Copy.',
+          defaultPrintMode: r.default_print_mode === 'a5-single' ? 'a5-single' : 'a4-dual',
+          receiptSignatureLabel: r.receipt_signature_label ?? 'Authorized Signature & Seal',
+          voucherPreparedLabel: r.voucher_prepared_label ?? 'PREPARED BY',
+          voucherReceivedLabel: r.voucher_received_label ?? 'RECEIVED BY',
+          voucherApprovedLabel: r.voucher_approved_label ?? 'APPROVED BY',
         };
       },
       updateSettings: async (next) => {
@@ -973,7 +1010,10 @@ export class PostgresRepository implements IClinicRepository {
             default_session_durations=$12::jsonb, payment_deadline_days=$13, free_consultation_days=$14,
             session_timeout_minutes=$15, enforce_duplicate_trx_id_check=$16,
             require_follow_up_reminder_alerts=$17, backup_retention_days=$18,
-            environment_mode=$19, updated_at=NOW()
+            environment_mode=$19, logo_url=$20, voucher_prefix=$21, receipt_header_subtitle=$22,
+            receipt_footer_text=$23, voucher_footer_text=$24, default_print_mode=$25,
+            receipt_signature_label=$26, voucher_prepared_label=$27, voucher_received_label=$28,
+            voucher_approved_label=$29, updated_at=NOW()
             WHERE id = (SELECT id FROM clinic_settings ORDER BY id ASC LIMIT 1)`,
           [
             next.clinicName,
@@ -997,6 +1037,18 @@ export class PostgresRepository implements IClinicRepository {
             next.requireFollowUpReminderAlerts,
             next.backupRetentionDays,
             enforcedMode,
+            next.logoUrl ?? '',
+            next.voucherPrefix ?? 'VCH',
+            next.receiptHeaderSubtitle ?? 'Non-Invasive Cardiology & EECP Center',
+            next.receiptFooterText ??
+              'Thank you for your payment. Please keep this official cash receipt for your records.',
+            next.voucherFooterText ??
+              'Official clinic disbursement voucher. Attach supporting bills/invoices to the Audit Copy.',
+            next.defaultPrintMode ?? 'a4-dual',
+            next.receiptSignatureLabel ?? 'Authorized Signature & Seal',
+            next.voucherPreparedLabel ?? 'PREPARED BY',
+            next.voucherReceivedLabel ?? 'RECEIVED BY',
+            next.voucherApprovedLabel ?? 'APPROVED BY',
           ],
         );
         return { ...next, environmentMode: enforcedMode };
@@ -2913,6 +2965,10 @@ export class PostgresRepository implements IClinicRepository {
           remainingBalanceSnapshotPaisa: r.remaining_balance_snapshot_paisa,
           receivedById: r.received_by_id,
           receivedByName: r.received_by_name,
+          receivedByCode: r.received_by_code ?? null,
+          referringDoctorName: r.referring_doctor_name ?? '',
+          printCount: Number(r.print_count ?? 0),
+          lastPrintedAt: r.last_printed_at ? toIso(r.last_printed_at) : null,
           verificationStatus: r.verification_status,
           verifiedById: r.verified_by_id,
           verifiedByName: r.verified_by_name,
@@ -2955,6 +3011,10 @@ export class PostgresRepository implements IClinicRepository {
           remainingBalanceSnapshotPaisa: r.remaining_balance_snapshot_paisa,
           receivedById: r.received_by_id,
           receivedByName: r.received_by_name,
+          receivedByCode: r.received_by_code ?? null,
+          referringDoctorName: r.referring_doctor_name ?? '',
+          printCount: Number(r.print_count ?? 0),
+          lastPrintedAt: r.last_printed_at ? toIso(r.last_printed_at) : null,
           verificationStatus: r.verification_status,
           verifiedById: r.verified_by_id,
           verifiedByName: r.verified_by_name,
@@ -2966,8 +3026,8 @@ export class PostgresRepository implements IClinicRepository {
       },
       insertPayment: async (pay) => {
         await client.query(
-          `INSERT INTO payments (id, payment_code, receipt_number, patient_id, treatment_id, service_enrollment_id, service_type, appointment_id, payment_datetime, amount_paisa, payment_method, provider_type, provider_id, provider_snapshot, external_trx_id, masked_sender_account, previous_balance_paisa, remaining_balance_snapshot_paisa, received_by_id, received_by_name, verification_status, verified_by_id, verified_by_name, verified_at, rejection_reason, remarks, created_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`,
+          `INSERT INTO payments (id, payment_code, receipt_number, patient_id, treatment_id, service_enrollment_id, service_type, appointment_id, payment_datetime, amount_paisa, payment_method, provider_type, provider_id, provider_snapshot, external_trx_id, masked_sender_account, previous_balance_paisa, remaining_balance_snapshot_paisa, received_by_id, received_by_name, received_by_code, referring_doctor_name, print_count, last_printed_at, verification_status, verified_by_id, verified_by_name, verified_at, rejection_reason, remarks, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)`,
           [
             pay.id,
             pay.paymentCode,
@@ -2989,6 +3049,10 @@ export class PostgresRepository implements IClinicRepository {
             pay.remainingBalanceSnapshotPaisa,
             pay.receivedById,
             pay.receivedByName,
+            pay.receivedByCode ?? null,
+            pay.referringDoctorName ?? '',
+            pay.printCount ?? 0,
+            pay.lastPrintedAt ?? null,
             pay.verificationStatus,
             pay.verifiedById,
             pay.verifiedByName,
@@ -3013,6 +3077,64 @@ export class PostgresRepository implements IClinicRepository {
             pay.remarks,
           ],
         );
+      },
+      recordPaymentPrint: async (id, printedAtIso) => {
+        const before = await client.query(
+          'SELECT print_count FROM payments WHERE id=$1 FOR UPDATE',
+          [id],
+        );
+        if (!before.rows[0]) return null;
+        const previousPrintCount = Number(before.rows[0].print_count ?? 0);
+        await client.query(
+          'UPDATE payments SET print_count = print_count + 1, last_printed_at = $2 WHERE id = $1',
+          [id, printedAtIso],
+        );
+        const { rows } = await client.query(
+          `SELECT pay.*, p.patient_code, p.full_name AS patient_name
+           FROM payments pay
+           JOIN patients p ON p.id = pay.patient_id
+           WHERE pay.id=$1`,
+          [id],
+        );
+        const r = rows[0];
+        return {
+          previousPrintCount,
+          payment: {
+            id: r.id,
+            paymentCode: r.payment_code,
+            receiptNumber: r.receipt_number,
+            patientId: r.patient_id,
+            patientCode: r.patient_code,
+            patientName: r.patient_name,
+            treatmentId: r.treatment_id ?? '',
+            serviceEnrollmentId: r.service_enrollment_id ?? null,
+            serviceType: r.service_type ?? 'EECP',
+            appointmentId: r.appointment_id ?? null,
+            paymentDatetime: r.payment_datetime,
+            amountPaisa: r.amount_paisa,
+            paymentMethod: r.payment_method,
+            providerType: r.provider_type,
+            providerId: r.provider_id,
+            providerSnapshot: r.provider_snapshot,
+            externalTrxId: r.external_trx_id,
+            maskedSenderAccount: r.masked_sender_account,
+            previousBalancePaisa: r.previous_balance_paisa,
+            remainingBalanceSnapshotPaisa: r.remaining_balance_snapshot_paisa,
+            receivedById: r.received_by_id,
+            receivedByName: r.received_by_name,
+            receivedByCode: r.received_by_code ?? null,
+            referringDoctorName: r.referring_doctor_name ?? '',
+            printCount: Number(r.print_count ?? 0),
+            lastPrintedAt: r.last_printed_at ? toIso(r.last_printed_at) : null,
+            verificationStatus: r.verification_status,
+            verifiedById: r.verified_by_id,
+            verifiedByName: r.verified_by_name,
+            verifiedAt: r.verified_at ? toIso(r.verified_at) : null,
+            rejectionReason: r.rejection_reason,
+            remarks: r.remarks,
+            createdAt: toIso(r.created_at),
+          },
+        };
       },
 
       listInstallments: async (treatmentId) => {
@@ -3192,10 +3314,15 @@ export class PostgresRepository implements IClinicRepository {
           description: r.description,
           amountPaisa: r.amount_paisa,
           paymentMethod: r.payment_method,
+          cashSource: r.cash_source === 'Petty Cash' ? 'Petty Cash' : 'Counter Cash',
           paidTo: r.paid_to,
+          payeePhone: r.payee_phone ?? '',
           reference: r.reference,
           recordedById: r.recorded_by_id,
           recordedByName: r.recorded_by_name,
+          recordedByCode: r.recorded_by_code ?? null,
+          printCount: Number(r.print_count ?? 0),
+          lastPrintedAt: r.last_printed_at ? toIso(r.last_printed_at) : null,
           approvedById: r.approved_by_id,
           approvedByName: r.approved_by_name,
           approvedAt: r.approved_at ? toIso(r.approved_at) : null,
@@ -3219,10 +3346,15 @@ export class PostgresRepository implements IClinicRepository {
           description: r.description,
           amountPaisa: r.amount_paisa,
           paymentMethod: r.payment_method,
+          cashSource: r.cash_source === 'Petty Cash' ? 'Petty Cash' : 'Counter Cash',
           paidTo: r.paid_to,
+          payeePhone: r.payee_phone ?? '',
           reference: r.reference,
           recordedById: r.recorded_by_id,
           recordedByName: r.recorded_by_name,
+          recordedByCode: r.recorded_by_code ?? null,
+          printCount: Number(r.print_count ?? 0),
+          lastPrintedAt: r.last_printed_at ? toIso(r.last_printed_at) : null,
           approvedById: r.approved_by_id,
           approvedByName: r.approved_by_name,
           approvedAt: r.approved_at ? toIso(r.approved_at) : null,
@@ -3245,8 +3377,8 @@ export class PostgresRepository implements IClinicRepository {
           throw new Error(`Expense category "${exp.category}" does not exist.`);
         }
         await client.query(
-          `INSERT INTO expenses (id, expense_code, voucher_number, expense_date, category, category_id, description, amount_paisa, payment_method, paid_to, reference, recorded_by_id, recorded_by_name, approved_by_id, approved_by_name, approved_at, status, rejection_reason, notes, created_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+          `INSERT INTO expenses (id, expense_code, voucher_number, expense_date, category, category_id, description, amount_paisa, payment_method, cash_source, paid_to, payee_phone, reference, recorded_by_id, recorded_by_name, recorded_by_code, print_count, last_printed_at, approved_by_id, approved_by_name, approved_at, status, rejection_reason, notes, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
           [
             exp.id,
             exp.expenseCode,
@@ -3257,10 +3389,15 @@ export class PostgresRepository implements IClinicRepository {
             exp.description,
             exp.amountPaisa,
             exp.paymentMethod,
+            exp.cashSource ?? 'Counter Cash',
             exp.paidTo,
+            exp.payeePhone ?? '',
             exp.reference,
             exp.recordedById,
             exp.recordedByName,
+            exp.recordedByCode ?? null,
+            exp.printCount ?? 0,
+            exp.lastPrintedAt ?? null,
             exp.approvedById,
             exp.approvedByName,
             exp.approvedAt,
@@ -3284,7 +3421,7 @@ export class PostgresRepository implements IClinicRepository {
           throw new Error(`Expense category "${exp.category}" does not exist.`);
         }
         await client.query(
-          `UPDATE expenses SET expense_date=$2, category=$3, category_id=$4, description=$5, amount_paisa=$6, payment_method=$7, paid_to=$8, reference=$9, approved_by_id=$10, approved_by_name=$11, approved_at=$12, status=$13, rejection_reason=$14, notes=$15 WHERE id=$1`,
+          `UPDATE expenses SET expense_date=$2, category=$3, category_id=$4, description=$5, amount_paisa=$6, payment_method=$7, cash_source=$8, paid_to=$9, payee_phone=$10, reference=$11, approved_by_id=$12, approved_by_name=$13, approved_at=$14, status=$15, rejection_reason=$16, notes=$17 WHERE id=$1`,
           [
             exp.id,
             exp.expenseDate,
@@ -3293,7 +3430,9 @@ export class PostgresRepository implements IClinicRepository {
             exp.description,
             exp.amountPaisa,
             exp.paymentMethod,
+            exp.cashSource ?? 'Counter Cash',
             exp.paidTo,
+            exp.payeePhone ?? '',
             exp.reference,
             exp.approvedById,
             exp.approvedByName,
@@ -3303,6 +3442,61 @@ export class PostgresRepository implements IClinicRepository {
             exp.notes,
           ],
         );
+      },
+      recordExpensePrint: async (id, printedAtIso) => {
+        const before = await client.query(
+          'SELECT print_count FROM expenses WHERE id=$1 FOR UPDATE',
+          [id],
+        );
+        if (!before.rows[0]) return null;
+        const previousPrintCount = Number(before.rows[0].print_count ?? 0);
+        const { rows } = await client.query(
+          `UPDATE expenses SET print_count = print_count + 1, last_printed_at = $2 WHERE id = $1 RETURNING *`,
+          [id, printedAtIso],
+        );
+        const r = rows[0];
+        return {
+          previousPrintCount,
+          expense: {
+            id: r.id,
+            expenseCode: r.expense_code,
+            voucherNumber: r.voucher_number,
+            expenseDate: r.expense_date,
+            category: r.category,
+            categoryId: r.category_id ?? null,
+            description: r.description,
+            amountPaisa: r.amount_paisa,
+            paymentMethod: r.payment_method,
+            cashSource: r.cash_source === 'Petty Cash' ? 'Petty Cash' : 'Counter Cash',
+            paidTo: r.paid_to,
+            payeePhone: r.payee_phone ?? '',
+            reference: r.reference,
+            recordedById: r.recorded_by_id,
+            recordedByName: r.recorded_by_name,
+            recordedByCode: r.recorded_by_code ?? null,
+            printCount: Number(r.print_count ?? 0),
+            lastPrintedAt: r.last_printed_at ? toIso(r.last_printed_at) : null,
+            approvedById: r.approved_by_id,
+            approvedByName: r.approved_by_name,
+            approvedAt: r.approved_at ? toIso(r.approved_at) : null,
+            status: r.status,
+            rejectionReason: r.rejection_reason,
+            notes: r.notes,
+            createdAt: toIso(r.created_at),
+          },
+        };
+      },
+
+      nextDailyDocumentSerial: async (docType: DocumentSequenceType, businessDateYyMmDd: string) => {
+        const { rows } = await client.query<{ last_serial: number }>(
+          `INSERT INTO document_sequences (doc_type, business_date, last_serial, updated_at)
+           VALUES ($1, $2, 1, NOW())
+           ON CONFLICT (doc_type, business_date)
+           DO UPDATE SET last_serial = document_sequences.last_serial + 1, updated_at = NOW()
+           RETURNING last_serial`,
+          [docType, businessDateYyMmDd],
+        );
+        return Number(rows[0].last_serial);
       },
 
       listAuditLogs: async (limit = 1000) => {

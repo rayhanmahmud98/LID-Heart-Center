@@ -545,6 +545,10 @@ test('PostgreSQL Drizzle schema and SQL migrations (0001 + 0002 + 0004) define e
     path.resolve(process.cwd(), 'src/db/migrations/0004_auth_security_upgrade.sql'),
     'utf8',
   );
+  const migration0007 = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/db/migrations/0007_receipt_voucher_redesign.sql'),
+    'utf8',
+  );
 
   const schemaTables = Array.from(schemaText.matchAll(/pgTable\(\s*'([^']+)'/g)).map((m) => m[1]);
   const sqlTables0001 = Array.from(
@@ -556,11 +560,16 @@ test('PostgreSQL Drizzle schema and SQL migrations (0001 + 0002 + 0004) define e
   const sqlTables0004 = Array.from(
     migration0004.matchAll(/CREATE TABLE IF NOT EXISTS\s+([a-z_]+)/g),
   ).map((m) => m[1]);
-  const combinedSqlTables = [...sqlTables0001, ...sqlTables0002, ...sqlTables0004];
+  const sqlTables0007 = Array.from(
+    migration0007.matchAll(/CREATE TABLE IF NOT EXISTS\s+([a-z_]+)/g),
+  ).map((m) => m[1]);
+  const combinedSqlTables = [...sqlTables0001, ...sqlTables0002, ...sqlTables0004, ...sqlTables0007];
 
   assert.equal(sqlTables0001.length, 20);
   assert.equal(sqlTables0002.length, 7);
   assert.equal(sqlTables0004.length, 3);
+  assert.equal(sqlTables0007.length, 1);
+  assert.deepEqual(sqlTables0007, ['document_sequences']);
   assert.deepEqual(sqlTables0002, [
     'cabins',
     'doctors',
@@ -575,13 +584,13 @@ test('PostgreSQL Drizzle schema and SQL migrations (0001 + 0002 + 0004) define e
     'password_reset_tokens',
     'account_recovery_events',
   ]);
-  assert.equal(schemaTables.length, 30);
+  assert.equal(schemaTables.length, 31);
   assert.deepEqual([...schemaTables].sort(), [...combinedSqlTables].sort());
 
   const schemaIndexes = Array.from(
     schemaText.matchAll(/(?:uniqueIndex|index)\(\s*'([^']+)'/g),
   ).map((m) => m[1]);
-  const combinedSql = `${migration0001}\n${migration0002}\n${migration0004}`;
+  const combinedSql = `${migration0001}\n${migration0002}\n${migration0004}\n${migration0007}`;
   const sqlIndexes = Array.from(
     combinedSql.matchAll(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS\s+([a-z_]+)/g),
   ).map((m) => m[1]);
@@ -619,6 +628,7 @@ test('PostgreSQL Drizzle schema and SQL migrations (0001 + 0002 + 0004) define e
   assert.match(migration0002, /ALTER TABLE installment_plans ALTER COLUMN treatment_id DROP NOT NULL/);
   assert.match(migration0002, /ALTER TABLE refunds ALTER COLUMN treatment_id DROP NOT NULL/);
   assert.match(migration0002, /ALTER TABLE expenses ALTER COLUMN category_id SET NOT NULL/);
+  assert.match(migration0007, /CREATE TABLE IF NOT EXISTS document_sequences/);
 });
 
 test('PostgreSQL env resolution supports DATABASE_URL, PG* variables, and SQL_* fallback', () => {

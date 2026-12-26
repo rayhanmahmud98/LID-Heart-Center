@@ -6,6 +6,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   serial,
   text,
   timestamp,
@@ -39,8 +40,37 @@ export const clinicSettings = pgTable('clinic_settings', {
   requireFollowUpReminderAlerts: boolean('require_follow_up_reminder_alerts').notNull().default(true),
   backupRetentionDays: integer('backup_retention_days').notNull().default(90),
   environmentMode: text('environment_mode').notNull().default('demo'),
+  logoUrl: text('logo_url').notNull().default(''),
+  voucherPrefix: text('voucher_prefix').notNull().default('VCH'),
+  receiptHeaderSubtitle: text('receipt_header_subtitle')
+    .notNull()
+    .default('Non-Invasive Cardiology & EECP Center'),
+  receiptFooterText: text('receipt_footer_text')
+    .notNull()
+    .default('Thank you for your payment. Please keep this official cash receipt for your records.'),
+  voucherFooterText: text('voucher_footer_text')
+    .notNull()
+    .default('Official clinic disbursement voucher. Attach supporting bills/invoices to the Audit Copy.'),
+  defaultPrintMode: text('default_print_mode').notNull().default('a4-dual'),
+  receiptSignatureLabel: text('receipt_signature_label')
+    .notNull()
+    .default('Authorized Signature & Seal'),
+  voucherPreparedLabel: text('voucher_prepared_label').notNull().default('PREPARED BY'),
+  voucherReceivedLabel: text('voucher_received_label').notNull().default('RECEIVED BY'),
+  voucherApprovedLabel: text('voucher_approved_label').notNull().default('APPROVED BY'),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
+
+export const documentSequences = pgTable(
+  'document_sequences',
+  {
+    docType: text('doc_type').notNull(),
+    businessDate: text('business_date').notNull(),
+    lastSerial: integer('last_serial').notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.docType, table.businessDate] })],
+);
 
 export const users = pgTable(
   'users',
@@ -622,6 +652,10 @@ export const payments = pgTable(
     remainingBalanceSnapshotPaisa: integer('remaining_balance_snapshot_paisa').notNull(),
     receivedById: text('received_by_id').notNull(),
     receivedByName: text('received_by_name').notNull(),
+    receivedByCode: text('received_by_code'),
+    referringDoctorName: text('referring_doctor_name').notNull().default(''),
+    printCount: integer('print_count').notNull().default(0),
+    lastPrintedAt: timestamp('last_printed_at'),
     verificationStatus: text('verification_status').notNull().default('Pending Verification'),
     verifiedById: text('verified_by_id'),
     verifiedByName: text('verified_by_name'),
@@ -707,10 +741,15 @@ export const expenses = pgTable(
     description: text('description').notNull(),
     amountPaisa: integer('amount_paisa').notNull(),
     paymentMethod: text('payment_method').notNull(),
+    cashSource: text('cash_source').notNull().default('Counter Cash'),
     paidTo: text('paid_to').notNull(),
+    payeePhone: text('payee_phone').notNull().default(''),
     reference: text('reference').notNull().default(''),
     recordedById: text('recorded_by_id').notNull(),
     recordedByName: text('recorded_by_name').notNull(),
+    recordedByCode: text('recorded_by_code'),
+    printCount: integer('print_count').notNull().default(0),
+    lastPrintedAt: timestamp('last_printed_at'),
     approvedById: text('approved_by_id'),
     approvedByName: text('approved_by_name'),
     approvedAt: timestamp('approved_at'),

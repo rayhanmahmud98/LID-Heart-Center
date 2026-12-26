@@ -9,7 +9,13 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import { getRepository } from '../store/index.ts';
-import { getDhakaYear, nextSequenceFromCodes } from '../../shared/date.ts';
+import {
+  formatDhakaDisplayDateTime,
+  formatDhakaYyMmDd,
+  formatReceiptNumber,
+  reconcileReceiptBalances,
+} from '../../shared/documentNumber.ts';
+import { nextSequenceFromCodes } from '../../shared/date.ts';
 import {
   bdtToPaisa,
   calculateRemainingBalancePaisa,
@@ -298,6 +304,12 @@ router.post('/', requireAuth, requirePermission('payments.create', 'Payments'), 
           verifiedRefundsPaisa: verifiedRefundsBefore,
         });
 
+        if (amountPaisa > previousBalancePaisa) {
+          throw new Error(
+            `Payment amount exceeds remaining verified balance (max payable: ৳${(previousBalancePaisa / 100).toLocaleString('en-US')}). Advance credit is not enabled.`,
+          );
+        }
+
         resolvedServiceType = enrollment.serviceType;
         resolvedEnrollmentId = enrollment.id;
         resolvedTreatmentId = enrollment.legacyTreatmentId ?? '';
@@ -384,13 +396,46 @@ router.post('/', requireAuth, requirePermission('payments.create', 'Payments'), 
         ? previousBalancePaisa - amountPaisa
         : previousBalancePaisa;
 
+      const reconciliation = reconcileReceiptBalances({
+        previousBalancePaisa,
+        amountPaisa,
+        reportedRemainingPaisa: remainingAfter,
+        isVerified: autoConfirmCash,
+      });
+      if (!reconciliation.isReconciled) {
+        throw new Error('Payment balance reconciliation failed before saving receipt.');
+      }
+
       const now = new Date().toISOString();
+      const yyMmDd = formatDhakaYyMmDd(now);
+      const dailySerial = await tx.nextDailyDocumentSerial('RECEIPT', yyMmDd);
       const seq = nextSequenceFromCodes(allPayments.map((p) => p.paymentCode));
-      const rcpSeq = nextSequenceFromCodes(allPayments.map((p) => p.receiptNumber));
+      const receiptNumber = formatReceiptNumber({
+        prefix: settings.receiptPrefix,
+        yyMmDd,
+        dailySerial,
+        staffCode: actor.userCode,
+      });
+
+      let referringDoctorName = '';
+      if (resolvedAppointmentId) {
+        const apt = await tx.findAppointmentById(resolvedAppointmentId);
+        if (apt?.doctorName) referringDoctorName = apt.doctorName;
+      }
+      if (!referringDoctorName && patient.assignedDoctorName) {
+        referringDoctorName = patient.assignedDoctorName;
+      } else if (
+        !referringDoctorName &&
+        patient.referralSource &&
+        patient.referralSource.toLowerCase() !== 'direct walk-in'
+      ) {
+        referringDoctorName = patient.referralSource;
+      }
+
       const created: Payment = {
         id: `pay-${crypto.randomUUID().slice(0, 8)}`,
         paymentCode: `PAY-${String(seq).padStart(4, '0')}`,
-        receiptNumber: `${settings.receiptPrefix}-${getDhakaYear()}-${String(rcpSeq).padStart(4, '0')}`,
+        receiptNumber,
         patientId: patient.id,
         patientCode: patient.patientCode,
         patientName: patient.fullName,
@@ -410,6 +455,10 @@ router.post('/', requireAuth, requirePermission('payments.create', 'Payments'), 
         remainingBalanceSnapshotPaisa: remainingAfter,
         receivedById: actor.id,
         receivedByName: actor.name,
+        receivedByCode: actor.userCode,
+        referringDoctorName,
+        printCount: 0,
+        lastPrintedAt: null,
         verificationStatus: verificationStatus as 'Verified' | 'Pending Verification',
         verifiedById: autoConfirmCash ? actor.id : null,
         verifiedByName: autoConfirmCash ? actor.name : null,
@@ -430,11 +479,13 @@ router.post('/', requireAuth, requirePermission('payments.create', 'Payments'), 
           description: `Recorded ${created.paymentMethod} ${resolvedServiceType} payment ${created.paymentCode} (${created.receiptNumber}) for ${patient.fullName}, status: ${created.verificationStatus}.`,
           newValues: {
             paymentCode: created.paymentCode,
+            receiptNumber: created.receiptNumber,
             serviceType: created.serviceType,
             serviceEnrollmentId: created.serviceEnrollmentId,
             appointmentId: created.appointmentId,
             amountPaisa: created.amountPaisa,
-            externalTrxId: created.externalTrxId,
+            previousBalancePaisa: created.previousBalancePaisa,
+            remainingBalanceSnapshotPaisa: created.remainingBalanceSnapshotPaisa,
             verificationStatus: created.verificationStatus,
           },
           success: true,
@@ -509,10 +560,27 @@ router.post('/:id/verify', requireAuth, requirePermission('payments.verify', 'Pa
         });
       }
 
+      if (pay.amountPaisa > prevBalance) {
+        throw new Error(
+          `Cannot verify payment: amount exceeds current remaining balance (৳${(prevBalance / 100).toLocaleString('en-US')}). Reject this entry and record the corrected amount.`,
+        );
+      }
+
+      const remainingAfter = prevBalance - pay.amountPaisa;
+      const reconciliation = reconcileReceiptBalances({
+        previousBalancePaisa: prevBalance,
+        amountPaisa: pay.amountPaisa,
+        reportedRemainingPaisa: remainingAfter,
+        isVerified: true,
+      });
+      if (!reconciliation.isReconciled) {
+        throw new Error('Balance reconciliation check failed while verifying payment.');
+      }
+
       const next: Payment = {
         ...pay,
         previousBalancePaisa: prevBalance,
-        remainingBalanceSnapshotPaisa: prevBalance - pay.amountPaisa,
+        remainingBalanceSnapshotPaisa: remainingAfter,
         verificationStatus: 'Verified',
         verifiedById: actor.id,
         verifiedByName: actor.name,
@@ -601,34 +669,71 @@ router.get('/:id/receipt', requireAuth, requirePermission('payments.view', 'Paym
     const receipt = await repo.withTransaction(async (tx) => {
       const pay = await tx.findPaymentById(String(req.params.id));
       if (!pay) return null;
-      const [settings, patient] = await Promise.all([
+      const [settings, patient, receivedByUser] = await Promise.all([
         tx.getSettings(),
         tx.findPatientById(pay.patientId),
+        tx.findUserById(pay.receivedById),
       ]);
+
+      const isVerified = pay.verificationStatus === 'Verified';
+      const reconciliation = reconcileReceiptBalances({
+        previousBalancePaisa: pay.previousBalancePaisa,
+        amountPaisa: pay.amountPaisa,
+        reportedRemainingPaisa: pay.remainingBalanceSnapshotPaisa,
+        isVerified,
+      });
+      const dt = formatDhakaDisplayDateTime(pay.paymentDatetime);
+      const printCount = pay.printCount ?? 0;
+      const referringDoctor =
+        pay.referringDoctorName ||
+        patient?.assignedDoctorName ||
+        (patient?.referralSource && patient.referralSource.toLowerCase() !== 'direct walk-in'
+          ? patient.referralSource
+          : '');
+
+      // Physical cash-only Money Receipt payload — intentionally omits bKash/Nagad/MFS/External TrxID fields.
       return {
+        paymentId: pay.id,
         clinicName: settings.clinicName,
         clinicAddress: settings.address,
         clinicPhone: settings.phone,
+        clinicEmail: settings.email,
+        logoUrl: settings.logoUrl ?? '',
+        receiptHeaderSubtitle:
+          settings.receiptHeaderSubtitle ?? 'Non-Invasive Cardiology & EECP Center',
+        receiptFooterText:
+          settings.receiptFooterText ??
+          'Thank you for your payment. Please keep this official cash receipt for your records.',
+        receiptSignatureLabel:
+          settings.receiptSignatureLabel ?? 'Authorized Signature & Seal',
+        defaultPrintMode: settings.defaultPrintMode ?? 'a4-dual',
+        currencySymbol: settings.currencySymbol,
         receiptNumber: pay.receiptNumber,
         paymentCode: pay.paymentCode,
         patientName: pay.patientName,
         patientCode: pay.patientCode,
         patientPhone: patient?.phone ?? '',
-        serviceType: pay.serviceType ?? 'EECP',
+        patientAge: patient?.age ?? null,
+        patientGender: patient?.gender ?? '',
+        referringDoctorName: referringDoctor,
         serviceEnrollmentId: pay.serviceEnrollmentId ?? null,
-        appointmentId: pay.appointmentId ?? null,
+        serviceType: pay.serviceType ?? 'EECP',
         paymentDatetime: pay.paymentDatetime,
+        paymentDate: dt.date,
+        paymentTime: dt.time,
         amountPaisa: pay.amountPaisa,
+        cashPaidTodayPaisa: reconciliation.cashPaidTodayPaisa,
         amountInWords: numberToWordsBDT(pay.amountPaisa),
-        paymentMethod: pay.paymentMethod,
-        providerName: pay.providerSnapshot?.providerName ?? (pay.paymentMethod === 'Cash' ? 'Cash Counter' : pay.paymentMethod),
-        externalTrxId: pay.externalTrxId,
-        maskedSenderAccount: pay.maskedSenderAccount || 'N/A',
-        previousBalancePaisa: pay.previousBalancePaisa,
-        remainingBalancePaisa: pay.remainingBalanceSnapshotPaisa,
+        previousBalancePaisa: reconciliation.previousBalancePaisa,
+        remainingBalancePaisa: reconciliation.remainingDuePaisa,
+        isReconciled: reconciliation.isReconciled,
+        paymentBadge: reconciliation.paymentBadge,
         verificationStatus: pay.verificationStatus,
         receivedByName: pay.receivedByName,
-        verifiedByName: pay.verifiedByName,
+        receivedByStaffId: pay.receivedByCode ?? receivedByUser?.userCode ?? '—',
+        printCount,
+        isReprint: printCount > 0,
+        lastPrintedAt: pay.lastPrintedAt ?? null,
       };
     });
     if (!receipt) {
@@ -639,6 +744,52 @@ router.get('/:id/receipt', requireAuth, requirePermission('payments.view', 'Paym
   } catch (err) {
     console.error('Receipt error:', err);
     res.status(500).json({ error: 'Unable to generate receipt.' });
+  }
+});
+
+router.post('/:id/print', requireAuth, requirePermission('payments.view', 'Payments'), async (req: AuthenticatedRequest, res) => {
+  const repo = getRepository();
+  const actor = req.authUser!;
+  try {
+    const result = await repo.withTransaction(async (tx) => {
+      const nowIso = new Date().toISOString();
+      const recorded = await tx.recordPaymentPrint(String(req.params.id), nowIso);
+      if (!recorded) return null;
+      const isReprint = recorded.previousPrintCount > 0;
+      const printCount = recorded.payment.printCount ?? recorded.previousPrintCount + 1;
+      await tx.insertAuditLog(
+        buildAuditLog({
+          user: actor,
+          action: isReprint ? 'RECEIPT_REPRINT' : 'RECEIPT_PRINT',
+          module: 'Payments',
+          recordType: 'Payment',
+          recordId: recorded.payment.id,
+          description: `${isReprint ? 'Reprinted' : 'Printed'} official cash receipt ${recorded.payment.receiptNumber} (copy #${printCount}).`,
+          newValues: {
+            receiptNumber: recorded.payment.receiptNumber,
+            printCount,
+            printLabel: isReprint ? 'REPRINT' : 'ORIGINAL',
+            printedMode: req.body?.printMode === 'a5-single' ? 'a5-single' : 'a4-dual',
+          },
+          success: true,
+          ipAddress: getClientIp(req),
+        }),
+      );
+      return {
+        receiptNumber: recorded.payment.receiptNumber,
+        printCount,
+        isReprint,
+        printedAt: nowIso,
+      };
+    });
+    if (!result) {
+      res.status(404).json({ error: 'Receipt not found.' });
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    console.error('Receipt print log error:', err);
+    res.status(500).json({ error: 'Unable to record receipt print event.' });
   }
 });
 

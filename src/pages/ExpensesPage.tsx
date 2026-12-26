@@ -1,11 +1,22 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { CheckCircle2, Download, Plus, Printer, Receipt, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Download, Plus, Receipt, X, XCircle } from 'lucide-react';
 import { apiFetch, downloadCsv } from '../lib/api.ts';
 import { OFFICIAL_CLINIC_LOGO_URL } from '../components/ClinicLogo.tsx';
+import {
+  ExpenseVoucherDocument,
+  type ExpenseVoucherDocumentData,
+} from '../components/ExpenseVoucherDocument.tsx';
+import { PrintDocumentShell } from '../components/PrintDocumentShell.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { getDhakaDateIso } from '../shared/date.ts';
-import { formatBdt, numberToWordsBDT } from '../shared/money.ts';
-import type { Expense, ExpenseCategoryRecord, PaymentMethod } from '../shared/types.ts';
+import { formatBdt } from '../shared/money.ts';
+import type {
+  DocumentPrintMode,
+  Expense,
+  ExpenseCashSource,
+  ExpenseCategoryRecord,
+  PaymentMethod,
+} from '../shared/types.ts';
 
 interface ExpensesPayload {
   expenses: Expense[];
@@ -38,7 +49,7 @@ export function ExpensesPage() {
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [rejectTarget, setRejectTarget] = useState<Expense | null>(null);
   const [rejectReason, setRejectReason] = useState('');
-  const [voucherExpense, setVoucherExpense] = useState<Expense | null>(null);
+  const [voucherData, setVoucherData] = useState<ExpenseVoucherDocumentData | null>(null);
 
   const today = getDhakaDateIso();
   const [form, setForm] = useState({
@@ -48,7 +59,9 @@ export function ExpensesPage() {
     description: '',
     amountBdt: '',
     paymentMethod: 'Cash' as PaymentMethod,
+    cashSource: 'Counter Cash' as ExpenseCashSource,
     paidTo: '',
+    payeePhone: '',
     reference: '',
     notes: '',
   });
@@ -86,7 +99,9 @@ export function ExpensesPage() {
       description: '',
       amountBdt: '',
       paymentMethod: 'Cash',
+      cashSource: 'Counter Cash',
       paidTo: '',
+      payeePhone: '',
       reference: '',
       notes: '',
     });
@@ -106,7 +121,9 @@ export function ExpensesPage() {
       description: exp.description,
       amountBdt: String(Math.round(exp.amountPaisa / 100)),
       paymentMethod: exp.paymentMethod,
+      cashSource: exp.cashSource ?? 'Counter Cash',
       paidTo: exp.paidTo,
+      payeePhone: exp.payeePhone ?? '',
       reference: exp.reference,
       notes: exp.notes,
     });
@@ -124,7 +141,9 @@ export function ExpensesPage() {
       description: form.description,
       amountBdt: Number(form.amountBdt),
       paymentMethod: form.paymentMethod,
+      cashSource: form.cashSource,
       paidTo: form.paidTo,
+      payeePhone: form.payeePhone,
       reference: form.reference,
       notes: form.notes,
     };
@@ -184,11 +203,62 @@ export function ExpensesPage() {
     }
   };
 
+  const openVoucher = async (expenseId: string) => {
+    setError('');
+    try {
+      const res = await apiFetch<{ voucher: ExpenseVoucherDocumentData }>(
+        `/api/expenses/${expenseId}/voucher`,
+      );
+      setVoucherData(res.voucher);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load expense voucher.');
+    }
+  };
+
+  const handleRecordVoucherPrint = async (printMode: DocumentPrintMode) => {
+    if (!voucherData) return;
+    try {
+      const res = await apiFetch<{
+        printCount: number;
+        isReprint: boolean;
+        printedAt: string;
+      }>(`/api/expenses/${voucherData.expenseId}/print`, {
+        method: 'POST',
+        body: JSON.stringify({ printMode }),
+      });
+      setVoucherData((prev) =>
+        prev
+          ? {
+              ...prev,
+              printCount: res.printCount,
+              isReprint: res.isReprint,
+              lastPrintedAt: res.printedAt,
+            }
+          : prev,
+      );
+      return { printCount: res.printCount, isReprint: res.isReprint };
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to log voucher print event.');
+    }
+  };
+
   const handleExportCsv = () => {
     if (!data) return;
     downloadCsv(
       `lid-expenses-${today}.csv`,
-      ['Voucher #', 'Expense Code', 'Date', 'Category', 'Description', 'Paid To', 'Method', 'Amount (BDT)', 'Status'],
+      [
+        'Voucher #',
+        'Expense Code',
+        'Date',
+        'Category',
+        'Description',
+        'Paid To',
+        'Payee Phone',
+        'Cash Source',
+        'Method',
+        'Amount (BDT)',
+        'Status',
+      ],
       data.expenses.map((e) => [
         e.voucherNumber,
         e.expenseCode,
@@ -196,6 +266,8 @@ export function ExpensesPage() {
         e.category,
         e.description,
         e.paidTo,
+        e.payeePhone ?? '',
+        e.cashSource ?? 'Counter Cash',
         e.paymentMethod,
         (e.amountPaisa / 100).toFixed(2),
         e.status,
@@ -349,7 +421,10 @@ export function ExpensesPage() {
                     <div className="font-semibold text-slate-900">{exp.paidTo}</div>
                     <div className="text-[11px] text-slate-600 max-w-xs truncate">{exp.description}</div>
                   </td>
-                  <td className="py-3 px-4 text-slate-700">{exp.paymentMethod}</td>
+                  <td className="py-3 px-4 text-slate-700">
+                    <div>{exp.cashSource ?? 'Counter Cash'}</div>
+                    <div className="text-[11px] text-slate-500">{exp.paymentMethod}</div>
+                  </td>
                   <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 tabular-nums">
                     {formatBdt(exp.amountPaisa)}
                   </td>
@@ -403,7 +478,7 @@ export function ExpensesPage() {
                       )}
                       <button
                         type="button"
-                        onClick={() => setVoucherExpense(exp)}
+                        onClick={() => void openVoucher(exp.id)}
                         className="inline-flex items-center gap-1 px-2 py-1 border border-slate-300 rounded text-slate-700 hover:bg-slate-50"
                       >
                         <Receipt className="w-3 h-3" />
@@ -520,6 +595,31 @@ export function ExpensesPage() {
                   </select>
                 </div>
               </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">Cash Source *</label>
+                  <select
+                    value={form.cashSource}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, cashSource: e.target.value as ExpenseCashSource }))
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="Counter Cash">Counter Cash</option>
+                    <option value="Petty Cash">Petty Cash</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Payee Phone (Optional)</label>
+                  <input
+                    type="tel"
+                    value={form.payeePhone}
+                    onChange={(e) => setForm((f) => ({ ...f, payeePhone: e.target.value }))}
+                    placeholder="01XXXXXXXXX"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+              </div>
               <div>
                 <label className="block font-semibold mb-1">Paid To (Payee) *</label>
                 <input
@@ -618,97 +718,27 @@ export function ExpensesPage() {
         </div>
       )}
 
-      {/* Printable Expense Voucher Modal */}
-      {voucherExpense && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-xl w-full border border-slate-200 shadow-2xl overflow-hidden">
-            <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between no-print">
-              <span className="text-xs font-semibold text-slate-600">
-                Expense Voucher — {voucherExpense.voucherNumber}
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#DC2626] text-white rounded-lg text-xs font-semibold"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Print Voucher</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVoucherExpense(null)}
-                  className="p-1 text-slate-500"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-            <div className="p-7 space-y-4 text-xs">
-              <div className="flex items-center justify-between gap-4 border-b-2 border-[#DC2626] pb-3.5">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-16 h-16 sm:w-20 sm:h-20 p-1 rounded-lg border border-slate-200 bg-white flex items-center justify-center shrink-0">
-                    <img
-                      src={OFFICIAL_CLINIC_LOGO_URL}
-                      alt="LID Heart Center Official Logo"
-                      className="w-full h-full object-contain select-none"
-                    />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-display text-lg font-bold text-[#DC2626]">LID Heart Center</div>
-                    <div className="text-slate-600">Nawab Sirajuddaula Road, Chattogram</div>
-                  </div>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className="font-bold uppercase">Payment Voucher</div>
-                  <div className="font-mono font-bold">{voucherExpense.voucherNumber}</div>
-                  <div className="text-slate-500">{voucherExpense.expenseDate}</div>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3 rounded-lg border border-slate-200">
-                <div>
-                  <span className="text-slate-500">Paid To:</span>{' '}
-                  <strong>{voucherExpense.paidTo}</strong>
-                </div>
-                <div>
-                  <span className="text-slate-500">Category:</span>{' '}
-                  <strong>{voucherExpense.category}</strong>
-                </div>
-                <div>
-                  <span className="text-slate-500">Method:</span> {voucherExpense.paymentMethod}
-                </div>
-                <div>
-                  <span className="text-slate-500">Status:</span>{' '}
-                  <strong>{voucherExpense.status}</strong>
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500 mb-1">Particulars / Description</div>
-                <div className="p-3 border border-slate-200 rounded-lg">{voucherExpense.description}</div>
-              </div>
-              <div className="flex justify-between items-center p-3 bg-slate-50 rounded-lg border border-slate-200">
-                <span>
-                  Amount in Words: <strong>{numberToWordsBDT(voucherExpense.amountPaisa)}</strong>
-                </span>
-                <span className="font-mono text-base font-bold">
-                  {formatBdt(voucherExpense.amountPaisa)}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-8 pt-8 text-center">
-                <div className="border-t border-slate-300 pt-2">
-                  <div className="font-semibold">{voucherExpense.recordedByName}</div>
-                  <div className="text-[11px] text-slate-500">Prepared By</div>
-                </div>
-                <div className="border-t border-slate-300 pt-2">
-                  <div className="font-semibold">
-                    {voucherExpense.approvedByName ?? 'Pending Approval'}
-                  </div>
-                  <div className="text-[11px] text-slate-500">Approved By</div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+      {/* Printable Expense / Payment Voucher (A4 Dual-Copy / Individual A5) */}
+      {voucherData && (
+        <PrintDocumentShell
+          title="Payment Voucher"
+          documentNumber={voucherData.voucherNumber}
+          defaultPrintMode={voucherData.defaultPrintMode ?? 'a4-dual'}
+          isReprint={voucherData.isReprint}
+          printCount={voucherData.printCount}
+          leftCopyLabel="OFFICE VOUCHER COPY"
+          rightCopyLabel="AUDIT COPY"
+          singleCopyLabel="OFFICE VOUCHER COPY"
+          onBeforePrint={handleRecordVoucherPrint}
+          onClose={() => setVoucherData(null)}
+          renderCopy={(copyLabel) => (
+            <ExpenseVoucherDocument
+              data={voucherData}
+              copyLabel={copyLabel}
+              fallbackLogoUrl={OFFICIAL_CLINIC_LOGO_URL}
+            />
+          )}
+        />
       )}
     </div>
   );

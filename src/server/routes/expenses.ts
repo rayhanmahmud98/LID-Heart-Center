@@ -9,8 +9,13 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import { getRepository } from '../store/index.ts';
-import { getDhakaYear, nextSequenceFromCodes } from '../../shared/date.ts';
-import { bdtToPaisa } from '../../shared/money.ts';
+import {
+  formatDhakaDisplayDateTime,
+  formatDhakaYyMmDd,
+  formatVoucherNumber,
+} from '../../shared/documentNumber.ts';
+import { nextSequenceFromCodes } from '../../shared/date.ts';
+import { bdtToPaisa, numberToWordsBDT } from '../../shared/money.ts';
 import { expenseCreateSchema } from '../../shared/validation.ts';
 
 const router = Router();
@@ -85,9 +90,10 @@ router.post('/', requireAuth, requirePermission('expenses.create', 'Expenses'), 
 
   try {
     const result = await repo.withTransaction(async (tx) => {
-      const [existing, categories] = await Promise.all([
+      const [existing, categories, settings] = await Promise.all([
         tx.listExpenses(),
         tx.listExpenseCategories(),
+        tx.getSettings(),
       ]);
 
       const catMatch = parsed.data.categoryId
@@ -107,29 +113,43 @@ router.post('/', requireAuth, requirePermission('expenses.create', 'Expenses'), 
         };
       }
 
+      const nowIso = new Date().toISOString();
+      const yyMmDd = formatDhakaYyMmDd(nowIso);
+      const dailySerial = await tx.nextDailyDocumentSerial('VOUCHER', yyMmDd);
       const seq = nextSequenceFromCodes(existing.map((e) => e.expenseCode));
-      const vchSeq = nextSequenceFromCodes(existing.map((e) => e.voucherNumber));
+      const voucherNumber = formatVoucherNumber({
+        prefix: settings.voucherPrefix ?? 'VCH',
+        yyMmDd,
+        dailySerial,
+        staffCode: actor.userCode,
+      });
+
       const created = {
         id: `exp-${crypto.randomUUID().slice(0, 8)}`,
         expenseCode: `EXP-${String(seq).padStart(4, '0')}`,
-        voucherNumber: `VCH-${getDhakaYear()}-${String(vchSeq).padStart(4, '0')}`,
+        voucherNumber,
         expenseDate: parsed.data.expenseDate,
         category: catMatch.name,
         categoryId: catMatch.id,
         description: parsed.data.description,
         amountPaisa: bdtToPaisa(parsed.data.amountBdt),
         paymentMethod: parsed.data.paymentMethod,
+        cashSource: parsed.data.cashSource,
         paidTo: parsed.data.paidTo,
+        payeePhone: parsed.data.payeePhone,
         reference: parsed.data.reference,
         recordedById: actor.id,
         recordedByName: actor.name,
+        recordedByCode: actor.userCode,
+        printCount: 0,
+        lastPrintedAt: null,
         approvedById: null,
         approvedByName: null,
         approvedAt: null,
         status: 'Pending Approval' as const,
         rejectionReason: '',
         notes: parsed.data.notes,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
       };
       await tx.insertExpense(created);
       await tx.insertAuditLog(
@@ -144,6 +164,7 @@ router.post('/', requireAuth, requirePermission('expenses.create', 'Expenses'), 
             voucherNumber: created.voucherNumber,
             category: created.category,
             categoryId: created.categoryId,
+            cashSource: created.cashSource,
             amountPaisa: created.amountPaisa,
             status: created.status,
           },
@@ -215,7 +236,9 @@ router.patch('/:id', requireAuth, requirePermission('expenses.edit', 'Expenses')
         description: parsed.data.description ?? existing.description,
         amountPaisa: parsed.data.amountBdt !== undefined ? bdtToPaisa(parsed.data.amountBdt) : existing.amountPaisa,
         paymentMethod: parsed.data.paymentMethod ?? existing.paymentMethod,
+        cashSource: parsed.data.cashSource ?? existing.cashSource ?? 'Counter Cash',
         paidTo: parsed.data.paidTo ?? existing.paidTo,
+        payeePhone: parsed.data.payeePhone ?? existing.payeePhone ?? '',
         reference: parsed.data.reference ?? existing.reference,
         notes: parsed.data.notes ?? existing.notes,
         status: wasRejected ? ('Pending Approval' as const) : existing.status,
@@ -349,6 +372,114 @@ router.post('/:id/reject', requireAuth, requirePermission('expenses.approve', 'E
     res.json({ expense: updated });
   } catch (err) {
     res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to reject expense.' });
+  }
+});
+
+router.get('/:id/voucher', requireAuth, requirePermission('expenses.view', 'Expenses'), async (req, res) => {
+  try {
+    const repo = getRepository();
+    const voucher = await repo.withTransaction(async (tx) => {
+      const exp = await tx.findExpenseById(String(req.params.id));
+      if (!exp) return null;
+      const [settings, recordedByUser] = await Promise.all([
+        tx.getSettings(),
+        tx.findUserById(exp.recordedById),
+      ]);
+      const printCount = exp.printCount ?? 0;
+      const approvedDt = exp.approvedAt ? formatDhakaDisplayDateTime(exp.approvedAt) : null;
+
+      return {
+        expenseId: exp.id,
+        clinicName: settings.clinicName,
+        clinicAddress: settings.address,
+        clinicPhone: settings.phone,
+        clinicEmail: settings.email,
+        logoUrl: settings.logoUrl ?? '',
+        receiptHeaderSubtitle:
+          settings.receiptHeaderSubtitle ?? 'Non-Invasive Cardiology & EECP Center',
+        voucherFooterText:
+          settings.voucherFooterText ??
+          'Official clinic disbursement voucher. Attach supporting bills/invoices to the Audit Copy.',
+        voucherPreparedLabel: settings.voucherPreparedLabel ?? 'PREPARED BY',
+        voucherReceivedLabel: settings.voucherReceivedLabel ?? 'RECEIVED BY',
+        voucherApprovedLabel: settings.voucherApprovedLabel ?? 'APPROVED BY',
+        defaultPrintMode: settings.defaultPrintMode ?? 'a4-dual',
+        currencySymbol: settings.currencySymbol,
+        voucherNumber: exp.voucherNumber,
+        expenseCode: exp.expenseCode,
+        expenseDate: exp.expenseDate,
+        category: exp.category,
+        cashSource: exp.cashSource ?? 'Counter Cash',
+        paidTo: exp.paidTo,
+        payeePhone: exp.payeePhone ?? '',
+        description: exp.description,
+        reference: exp.reference,
+        amountPaisa: exp.amountPaisa,
+        amountInWords: numberToWordsBDT(exp.amountPaisa),
+        status: exp.status,
+        preparedByName: exp.recordedByName,
+        preparedByStaffId: exp.recordedByCode ?? recordedByUser?.userCode ?? '—',
+        approvedByName: exp.status === 'Approved' ? exp.approvedByName : null,
+        approvedDate: exp.status === 'Approved' && approvedDt ? approvedDt.date : null,
+        printCount,
+        isReprint: printCount > 0,
+        lastPrintedAt: exp.lastPrintedAt ?? null,
+      };
+    });
+    if (!voucher) {
+      res.status(404).json({ error: 'Expense voucher not found.' });
+      return;
+    }
+    res.json({ voucher });
+  } catch (err) {
+    console.error('Voucher fetch error:', err);
+    res.status(500).json({ error: 'Unable to load expense voucher.' });
+  }
+});
+
+router.post('/:id/print', requireAuth, requirePermission('expenses.view', 'Expenses'), async (req: AuthenticatedRequest, res) => {
+  const repo = getRepository();
+  const actor = req.authUser!;
+  try {
+    const result = await repo.withTransaction(async (tx) => {
+      const nowIso = new Date().toISOString();
+      const recorded = await tx.recordExpensePrint(String(req.params.id), nowIso);
+      if (!recorded) return null;
+      const isReprint = recorded.previousPrintCount > 0;
+      const printCount = recorded.expense.printCount ?? recorded.previousPrintCount + 1;
+      await tx.insertAuditLog(
+        buildAuditLog({
+          user: actor,
+          action: isReprint ? 'VOUCHER_REPRINT' : 'VOUCHER_PRINT',
+          module: 'Expenses',
+          recordType: 'Expense',
+          recordId: recorded.expense.id,
+          description: `${isReprint ? 'Reprinted' : 'Printed'} expense voucher ${recorded.expense.voucherNumber} (copy #${printCount}).`,
+          newValues: {
+            voucherNumber: recorded.expense.voucherNumber,
+            printCount,
+            printLabel: isReprint ? 'REPRINT' : 'ORIGINAL',
+            printedMode: req.body?.printMode === 'a5-single' ? 'a5-single' : 'a4-dual',
+          },
+          success: true,
+          ipAddress: getClientIp(req),
+        }),
+      );
+      return {
+        voucherNumber: recorded.expense.voucherNumber,
+        printCount,
+        isReprint,
+        printedAt: nowIso,
+      };
+    });
+    if (!result) {
+      res.status(404).json({ error: 'Expense voucher not found.' });
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    console.error('Voucher print log error:', err);
+    res.status(500).json({ error: 'Unable to record voucher print event.' });
   }
 });
 

@@ -177,6 +177,8 @@ export type ExpenseCategory =
   | 'Other Administration';
 
 export type ExpenseStatus = 'Pending Approval' | 'Approved' | 'Rejected';
+export type ExpenseCashSource = 'Counter Cash' | 'Petty Cash';
+export type DocumentPrintMode = 'a4-dual' | 'a5-single';
 
 export interface UserRecord {
   id: string;
@@ -681,6 +683,10 @@ export interface Payment {
   remainingBalanceSnapshotPaisa: number;
   receivedById: string;
   receivedByName: string;
+  receivedByCode?: string | null;
+  referringDoctorName?: string;
+  printCount?: number;
+  lastPrintedAt?: string | null;
   verificationStatus: PaymentVerificationStatus;
   verifiedById: string | null;
   verifiedByName: string | null;
@@ -737,10 +743,15 @@ export interface Expense {
   description: string;
   amountPaisa: number;
   paymentMethod: PaymentMethod;
+  cashSource?: ExpenseCashSource;
   paidTo: string;
+  payeePhone?: string;
   reference: string;
   recordedById: string;
   recordedByName: string;
+  recordedByCode?: string | null;
+  printCount?: number;
+  lastPrintedAt?: string | null;
   approvedById: string | null;
   approvedByName: string | null;
   approvedAt: string | null;
@@ -796,6 +807,16 @@ export interface ClinicSettings {
   requireFollowUpReminderAlerts: boolean;
   backupRetentionDays: number;
   environmentMode: 'demo' | 'production';
+  logoUrl?: string;
+  voucherPrefix?: string;
+  receiptHeaderSubtitle?: string;
+  receiptFooterText?: string;
+  voucherFooterText?: string;
+  defaultPrintMode?: DocumentPrintMode;
+  receiptSignatureLabel?: string;
+  voucherPreparedLabel?: string;
+  voucherReceivedLabel?: string;
+  voucherApprovedLabel?: string;
 }
 
 export interface BackupRecord {

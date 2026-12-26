@@ -41,6 +41,24 @@ const settingsUpdateSchema = z.object({
   enforceDuplicateTrxIdCheck: z.boolean(),
   requireFollowUpReminderAlerts: z.boolean(),
   backupRetentionDays: z.coerce.number().int().min(7).max(3650),
+  logoUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .refine(
+      (v) => !v || v.startsWith('/') || /^https?:\/\//i.test(v),
+      'Logo URL must be an https://, http://, or relative /assets/... path.',
+    ),
+  voucherPrefix: z.string().trim().min(2).max(15).optional(),
+  receiptHeaderSubtitle: z.string().trim().max(160).optional(),
+  receiptFooterText: z.string().trim().max(320).optional(),
+  voucherFooterText: z.string().trim().max(320).optional(),
+  defaultPrintMode: z.enum(['a4-dual', 'a5-single']).optional(),
+  receiptSignatureLabel: z.string().trim().min(2).max(80).optional(),
+  voucherPreparedLabel: z.string().trim().min(2).max(60).optional(),
+  voucherReceivedLabel: z.string().trim().min(2).max(60).optional(),
+  voucherApprovedLabel: z.string().trim().min(2).max(60).optional(),
 });
 
 const confirmSchema = z.object({
@@ -136,6 +154,31 @@ router.put('/', requireAuth, requirePermission('settings.manage', 'Settings'), a
         enforceDuplicateTrxIdCheck: parsed.data.enforceDuplicateTrxIdCheck,
         requireFollowUpReminderAlerts: parsed.data.requireFollowUpReminderAlerts,
         backupRetentionDays: parsed.data.backupRetentionDays,
+        logoUrl: parsed.data.logoUrl ?? current.logoUrl ?? '',
+        voucherPrefix: parsed.data.voucherPrefix ?? current.voucherPrefix ?? 'VCH',
+        receiptHeaderSubtitle:
+          parsed.data.receiptHeaderSubtitle ??
+          current.receiptHeaderSubtitle ??
+          'Non-Invasive Cardiology & EECP Center',
+        receiptFooterText:
+          parsed.data.receiptFooterText ??
+          current.receiptFooterText ??
+          'Thank you for your payment. Please keep this official cash receipt for your records.',
+        voucherFooterText:
+          parsed.data.voucherFooterText ??
+          current.voucherFooterText ??
+          'Official clinic disbursement voucher. Attach supporting bills/invoices to the Audit Copy.',
+        defaultPrintMode: parsed.data.defaultPrintMode ?? current.defaultPrintMode ?? 'a4-dual',
+        receiptSignatureLabel:
+          parsed.data.receiptSignatureLabel ??
+          current.receiptSignatureLabel ??
+          'Authorized Signature & Seal',
+        voucherPreparedLabel:
+          parsed.data.voucherPreparedLabel ?? current.voucherPreparedLabel ?? 'PREPARED BY',
+        voucherReceivedLabel:
+          parsed.data.voucherReceivedLabel ?? current.voucherReceivedLabel ?? 'RECEIVED BY',
+        voucherApprovedLabel:
+          parsed.data.voucherApprovedLabel ?? current.voucherApprovedLabel ?? 'APPROVED BY',
       };
       await tx.updateSettings(next);
       await tx.insertAuditLog(

@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Database, HardDriveDownload, RefreshCw, Save, Settings } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import { useAuth, type StorageStatusInfo } from '../context/AuthContext.tsx';
-import type { BackupRecord, ClinicSettings } from '../shared/types.ts';
+import type { BackupRecord, ClinicSettings, DocumentPrintMode } from '../shared/types.ts';
 
 interface SettingsPayload {
   settings: ClinicSettings;
@@ -34,6 +34,18 @@ export function SettingsPage() {
     enforceDuplicateTrxIdCheck: true,
     requireFollowUpReminderAlerts: true,
     backupRetentionDays: '365',
+    logoUrl: '',
+    voucherPrefix: 'VCH',
+    receiptHeaderSubtitle: 'Non-Invasive Cardiology & EECP Center',
+    receiptFooterText:
+      'Thank you for your payment. Please keep this official cash receipt for your records.',
+    voucherFooterText:
+      'Official clinic disbursement voucher. Attach supporting bills/invoices to the Audit Copy.',
+    defaultPrintMode: 'a4-dual' as DocumentPrintMode,
+    receiptSignatureLabel: 'Authorized Signature & Seal',
+    voucherPreparedLabel: 'PREPARED BY',
+    voucherReceivedLabel: 'RECEIVED BY',
+    voucherApprovedLabel: 'APPROVED BY',
   });
 
   const load = async () => {
@@ -61,6 +73,22 @@ export function SettingsPage() {
         enforceDuplicateTrxIdCheck: res.settings.enforceDuplicateTrxIdCheck,
         requireFollowUpReminderAlerts: res.settings.requireFollowUpReminderAlerts,
         backupRetentionDays: String(res.settings.backupRetentionDays),
+        logoUrl: res.settings.logoUrl ?? '',
+        voucherPrefix: res.settings.voucherPrefix ?? 'VCH',
+        receiptHeaderSubtitle:
+          res.settings.receiptHeaderSubtitle ?? 'Non-Invasive Cardiology & EECP Center',
+        receiptFooterText:
+          res.settings.receiptFooterText ??
+          'Thank you for your payment. Please keep this official cash receipt for your records.',
+        voucherFooterText:
+          res.settings.voucherFooterText ??
+          'Official clinic disbursement voucher. Attach supporting bills/invoices to the Audit Copy.',
+        defaultPrintMode: res.settings.defaultPrintMode ?? 'a4-dual',
+        receiptSignatureLabel:
+          res.settings.receiptSignatureLabel ?? 'Authorized Signature & Seal',
+        voucherPreparedLabel: res.settings.voucherPreparedLabel ?? 'PREPARED BY',
+        voucherReceivedLabel: res.settings.voucherReceivedLabel ?? 'RECEIVED BY',
+        voucherApprovedLabel: res.settings.voucherApprovedLabel ?? 'APPROVED BY',
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load clinic settings.');
@@ -268,6 +296,136 @@ export function SettingsPage() {
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Session Timeout (min)</label>
               <input type="number" min={15} max={1440} required disabled={!can('settings.manage')} value={form.sessionTimeoutMinutes} onChange={(e) => setForm((f) => ({ ...f, sessionTimeoutMinutes: e.target.value }))} className="w-full px-2.5 py-2 border border-slate-300 rounded-lg font-mono disabled:bg-slate-50" />
+            </div>
+          </div>
+
+          <div className="border-t border-slate-200 pt-4 space-y-3">
+            <div>
+              <h3 className="font-display text-xs font-bold uppercase tracking-wider text-slate-800">
+                Receipt &amp; Voucher Branding / Print Configuration
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Configure dynamic headers, logo, prefixes, footers, signature labels, and default print layout used by both Money Receipts and Expense Vouchers.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Voucher Prefix</label>
+                <input
+                  type="text"
+                  minLength={2}
+                  maxLength={15}
+                  disabled={!can('settings.manage')}
+                  value={form.voucherPrefix}
+                  onChange={(e) => setForm((f) => ({ ...f, voucherPrefix: e.target.value }))}
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-lg font-mono disabled:bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Default Print Layout</label>
+                <select
+                  disabled={!can('settings.manage')}
+                  value={form.defaultPrintMode}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, defaultPrintMode: e.target.value as DocumentPrintMode }))
+                  }
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-50"
+                >
+                  <option value="a4-dual">A4 Landscape Dual-Copy (Default)</option>
+                  <option value="a5-single">Individual A5 Portrait</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Logo URL (Optional)</label>
+                <input
+                  type="text"
+                  disabled={!can('settings.manage')}
+                  value={form.logoUrl}
+                  onChange={(e) => setForm((f) => ({ ...f, logoUrl: e.target.value }))}
+                  placeholder="/assets/... or https://..."
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-lg disabled:bg-slate-50"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Document Header Subtitle</label>
+                <input
+                  type="text"
+                  disabled={!can('settings.manage')}
+                  value={form.receiptHeaderSubtitle}
+                  onChange={(e) => setForm((f) => ({ ...f, receiptHeaderSubtitle: e.target.value }))}
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-lg disabled:bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Receipt Signature &amp; Seal Label</label>
+                <input
+                  type="text"
+                  disabled={!can('settings.manage')}
+                  value={form.receiptSignatureLabel}
+                  onChange={(e) => setForm((f) => ({ ...f, receiptSignatureLabel: e.target.value }))}
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-lg disabled:bg-slate-50"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Voucher Label 1</label>
+                <input
+                  type="text"
+                  disabled={!can('settings.manage')}
+                  value={form.voucherPreparedLabel}
+                  onChange={(e) => setForm((f) => ({ ...f, voucherPreparedLabel: e.target.value }))}
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-lg disabled:bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Voucher Label 2</label>
+                <input
+                  type="text"
+                  disabled={!can('settings.manage')}
+                  value={form.voucherReceivedLabel}
+                  onChange={(e) => setForm((f) => ({ ...f, voucherReceivedLabel: e.target.value }))}
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-lg disabled:bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Voucher Label 3</label>
+                <input
+                  type="text"
+                  disabled={!can('settings.manage')}
+                  value={form.voucherApprovedLabel}
+                  onChange={(e) => setForm((f) => ({ ...f, voucherApprovedLabel: e.target.value }))}
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-lg disabled:bg-slate-50"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Money Receipt Footer Text</label>
+                <textarea
+                  rows={2}
+                  disabled={!can('settings.manage')}
+                  value={form.receiptFooterText}
+                  onChange={(e) => setForm((f) => ({ ...f, receiptFooterText: e.target.value }))}
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-lg disabled:bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Expense Voucher Footer Text</label>
+                <textarea
+                  rows={2}
+                  disabled={!can('settings.manage')}
+                  value={form.voucherFooterText}
+                  onChange={(e) => setForm((f) => ({ ...f, voucherFooterText: e.target.value }))}
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-lg disabled:bg-slate-50"
+                />
+              </div>
             </div>
           </div>
 
