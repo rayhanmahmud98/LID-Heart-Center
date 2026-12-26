@@ -278,6 +278,16 @@ export const MIGRATION_DEFINITIONS: readonly MigrationDefinition[] = [
       triggers: [],
     },
   },
+  {
+    filename: '0005_harden_main_admin_trigger.sql',
+    expectedSchema: {
+      tables: [],
+      columns: [],
+      constraints: [],
+      indexes: [],
+      triggers: [],
+    },
+  },
 ];
 
 /**

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import test from 'node:test';
 import { createApiApp } from './app.ts';
 import { recoverSuperAdminPassword } from './auth/superAdminRecovery.ts';
@@ -8,6 +10,7 @@ import { hashPassword, verifyPassword } from './crypto.ts';
 import { buildDemoDataset, buildProductionDataset } from './seed/demoData.ts';
 import { setRepositoryForTesting } from './store/index.ts';
 import { MemoryPreviewRepository } from './store/memoryStore.ts';
+import { PostgresRepository } from './store/postgresStore.ts';
 import { canResetUserPassword } from '../shared/rbac.ts';
 
 async function startTestServer() {
@@ -237,6 +240,140 @@ test('Concurrent first-run Super Admin setup allows exactly one registration', a
     if (prevMainPass !== undefined) process.env['MAIN_ADMIN_INITIAL_PASSWORD'] = prevMainPass;
     await srv.close();
   }
+});
+
+test('Claiming an existing incomplete Main Admin preserves ID/userCode/role/ownership, rejects re-claims, rolls back on failure, and uses narrowly scoped SQL', async () => {
+  const prevMainPass = process.env['MAIN_ADMIN_INITIAL_PASSWORD'];
+  delete process.env['MAIN_ADMIN_INITIAL_PASSWORD'];
+
+  // 1. Verify incomplete owner row keeps original id, userCode, isMainAdmin, role, status
+  const dataset = buildProductionDataset();
+  const seededOwner = dataset.users.find((u) => u.isMainAdmin)!;
+  seededOwner.passwordHash = '';
+  dataset.mainAdminClaimed = false;
+  const originalId = seededOwner.id;
+  const originalUserCode = seededOwner.userCode;
+
+  const repo = new MemoryPreviewRepository(dataset);
+  setRepositoryForTesting(repo);
+
+  // 2. Rollback test: if a subsequent step (audit log insert) fails, claim is fully rolled back
+  await assert.rejects(
+    () =>
+      repo.withTransaction(async (tx) => {
+        const claimed = await tx.claimInitialMainAdmin({
+          id: originalId,
+          email: 'rollback-test@clinic.com',
+          name: 'Should Roll Back',
+          phone: null,
+          passwordHash: hashPassword('RollbackPass1'),
+          lastLogin: new Date().toISOString(),
+        });
+        assert.ok(claimed);
+        throw new Error('Simulated audit log failure');
+      }),
+    /Simulated audit log failure/,
+  );
+
+  const afterRollback = await repo.withTransaction((tx) => tx.findUserById(originalId));
+  assert.ok(afterRollback);
+  assert.equal(afterRollback.passwordHash, '');
+  assert.equal(afterRollback.email, seededOwner.email);
+  assert.equal(afterRollback.name, seededOwner.name);
+
+  // 3. Real claim via HTTP /api/auth/setup preserves id/userCode/role/isMainAdmin/status and creates no duplicate
+  const srv = await startTestServer();
+  try {
+    const res = await srv.api('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: '  Owner.Real@LIDClinic.com ',
+        name: 'Clinic Owner Final',
+        password: 'OwnerClaimed1',
+        confirmPassword: 'OwnerClaimed1',
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.user.id, originalId);
+    assert.equal(res.data.user.userCode, originalUserCode);
+    assert.equal(res.data.user.isMainAdmin, true);
+    assert.equal(res.data.user.role, 'SUPER_ADMIN');
+    assert.equal(res.data.user.status, 'Active');
+    assert.equal(res.data.user.email, 'owner.real@lidclinic.com');
+    assert.equal(res.data.user.name, 'Clinic Owner Final');
+
+    // Direct claimInitialMainAdmin on already-claimed owner returns null
+    const secondClaim = await repo.withTransaction((tx) =>
+      tx.claimInitialMainAdmin({
+        id: originalId,
+        email: 'hijack@evil.com',
+        name: 'Attacker',
+        phone: null,
+        passwordHash: hashPassword('AttackerPass1'),
+        lastLogin: new Date().toISOString(),
+      }),
+    );
+    assert.equal(secondClaim, null);
+    const unchanged = await repo.withTransaction((tx) => tx.findUserById(originalId));
+    assert.equal(unchanged?.email, 'owner.real@lidclinic.com');
+    assert.equal(verifyPassword('OwnerClaimed1', unchanged!.passwordHash), true);
+  } finally {
+    setRepositoryForTesting(null);
+    if (prevMainPass !== undefined) process.env['MAIN_ADMIN_INITIAL_PASSWORD'] = prevMainPass;
+    await srv.close();
+  }
+
+  // 4. Verify PostgresRepository.claimInitialMainAdmin executes narrowly scoped parameterized SQL
+  const capturedQueries: Array<{ sql: string; params: unknown[] }> = [];
+  const mockPool = {
+    connect: async () => ({
+      query: async (sql: string, params: unknown[] = []) => {
+        capturedQueries.push({ sql, params });
+        if (sql.includes('UPDATE users SET')) {
+          return { rows: [] }; // simulate already-claimed row
+        }
+        return { rows: [] };
+      },
+      release: () => undefined,
+    }),
+    query: async () => ({ rows: [] }),
+  };
+  const pgRepo = new PostgresRepository(mockPool as never);
+  (pgRepo as unknown as { initPromise: Promise<void> }).initPromise = Promise.resolve();
+  const pgClaim = await pgRepo.withTransaction((tx) =>
+    tx.claimInitialMainAdmin({
+      id: 'usr-main-1',
+      email: 'owner@clinic.com',
+      name: 'Owner Name',
+      phone: null,
+      passwordHash: 'scrypt$salt$hash',
+      lastLogin: '2026-12-26T00:00:00.000Z',
+    }),
+  );
+  assert.equal(pgClaim, null);
+  const updateQ = capturedQueries.find((q) => q.sql.includes('UPDATE users SET'));
+  assert.ok(updateQ);
+  assert.equal(updateQ.params.length, 6);
+  assert.match(updateQ.sql, /WHERE id = \$1/i);
+  assert.match(updateQ.sql, /AND is_main_admin = TRUE/i);
+  assert.match(updateQ.sql, /AND role = 'SUPER_ADMIN'/i);
+  assert.match(updateQ.sql, /AND status = 'Active'/i);
+  assert.match(updateQ.sql, /AND \(password_hash IS NULL OR password_hash = ''\)/i);
+  // SET clause must not alter role, is_main_admin, status, or user_code
+  const setClause = updateQ.sql.split(/WHERE/i)[0];
+  assert.equal(/\b(role|is_main_admin|status|user_code)\s*=/i.test(setClause), false);
+
+  // 5. Verify migration 0005 keeps trigger enabled and enforces all SUPER_ADMIN invariants
+  const mig0005 = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/db/migrations/0005_harden_main_admin_trigger.sql'),
+    'utf8',
+  );
+  const mig0005NoComments = mig0005.replace(/--[^\n]*/g, '');
+  assert.equal(/DROP\s+TRIGGER/i.test(mig0005NoComments), false);
+  assert.equal(/DISABLE\s+TRIGGER/i.test(mig0005NoComments), false);
+  assert.match(mig0005, /NEW\.status <> 'Active' OR NEW\.role <> 'SUPER_ADMIN' OR NEW\.is_main_admin = FALSE/);
+  assert.match(mig0005, /Main Admin \/ SUPER_ADMIN account cannot be deleted\./);
+  assert.match(mig0005, /Unauthorized creation or promotion of additional SUPER_ADMIN account is blocked\./);
 });
 
 test('Server-side Super Admin recovery enforces integrity checks, revokes sessions, and audits without leaking secrets', async () => {

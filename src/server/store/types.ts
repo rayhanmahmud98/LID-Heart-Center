@@ -108,6 +108,14 @@ export interface IClinicTx {
   findUserByEmail(email: string): Promise<StoredUserRecord | null>;
   insertUser(user: StoredUserRecord): Promise<void>;
   updateUser(user: StoredUserRecord): Promise<void>;
+  claimInitialMainAdmin(params: {
+    id: string;
+    email: string;
+    name: string | null;
+    phone: string | null;
+    passwordHash: string;
+    lastLogin: string;
+  }): Promise<StoredUserRecord | null>;
 
   listStaff(): Promise<StaffProfile[]>;
   findStaffById(id: string): Promise<StaffProfile | null>;

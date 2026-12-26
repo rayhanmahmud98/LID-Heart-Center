@@ -1103,6 +1103,26 @@ export class PostgresRepository implements IClinicRepository {
           ],
         );
       },
+      claimInitialMainAdmin: async ({ id, email, name, phone, passwordHash, lastLogin }) => {
+        const { rows } = await client.query(
+          `UPDATE users SET
+             email = $2,
+             name = COALESCE($3, name),
+             phone = COALESCE($4, phone),
+             password_hash = $5,
+             must_change_password = FALSE,
+             last_login = $6,
+             updated_at = NOW()
+           WHERE id = $1
+             AND is_main_admin = TRUE
+             AND role = 'SUPER_ADMIN'
+             AND status = 'Active'
+             AND (password_hash IS NULL OR password_hash = '')
+           RETURNING *`,
+          [id, email, name, phone, passwordHash, lastLogin],
+        );
+        return rows[0] ? this.mapUser(rows[0]) : null;
+      },
 
       listStaff: async () => {
         const { rows } = await client.query('SELECT * FROM staff_profiles ORDER BY staff_code ASC');

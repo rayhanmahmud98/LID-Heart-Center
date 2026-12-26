@@ -151,6 +151,37 @@ export class MemoryPreviewRepository implements IClinicRepository {
         }
         state.users[idx] = clone(user);
       },
+      claimInitialMainAdmin: async ({ id, email, name, phone, passwordHash, lastLogin }) => {
+        const idx = state.users.findIndex((u) => u.id === id);
+        if (idx === -1) return null;
+        const current = state.users[idx];
+        if (
+          !current.isMainAdmin ||
+          current.role !== 'SUPER_ADMIN' ||
+          current.status !== 'Active' ||
+          Boolean(current.passwordHash)
+        ) {
+          return null;
+        }
+        if (
+          state.users.some(
+            (u) => u.id !== id && u.email.toLowerCase() === email.toLowerCase(),
+          )
+        ) {
+          throw new Error('This email address is already registered to another account.');
+        }
+        const claimed: StoredUserRecord = {
+          ...current,
+          email,
+          name: name ?? current.name,
+          phone: phone ?? current.phone,
+          passwordHash,
+          mustChangePassword: false,
+          lastLogin,
+        };
+        state.users[idx] = clone(claimed);
+        return clone(claimed);
+      },
 
       listStaff: async () => clone(state.staff),
       findStaffById: async (id) => clone(state.staff.find((s) => s.id === id) ?? null),

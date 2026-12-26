@@ -170,7 +170,7 @@ router.post('/setup', async (req, res) => {
       }
 
       const existingByEmail = await tx.findUserByEmail(email);
-      if (existingByEmail && !existingByEmail.isMainAdmin) {
+      if (existingByEmail && existingByEmail.id !== existingOwner?.id) {
         return {
           ok: false as const,
           status: 409,
@@ -184,17 +184,60 @@ router.post('/setup', async (req, res) => {
 
       let activatedUser: StoredUserRecord;
       if (existingOwner) {
-        activatedUser = {
-          ...existingOwner,
-          name: fullName || existingOwner.name,
+        if (
+          !existingOwner.isMainAdmin ||
+          existingOwner.role !== 'SUPER_ADMIN' ||
+          existingOwner.status !== 'Active'
+        ) {
+          await tx.insertAuditLog(
+            buildAuditLog({
+              user: null,
+              action: 'SUPER_ADMIN_SETUP_BLOCKED',
+              module: 'Auth',
+              recordType: 'User',
+              recordId: existingOwner.id,
+              description: `Blocked first-run Super Admin registration because existing owner record integrity check failed.`,
+              success: false,
+              reason: 'Existing Main Admin account is not active SUPER_ADMIN',
+              ipAddress: ip,
+            }),
+          );
+          return {
+            ok: false as const,
+            status: 409,
+            error: 'Existing Super Admin account cannot be claimed in its current state.',
+          };
+        }
+
+        const claimedUser = await tx.claimInitialMainAdmin({
+          id: existingOwner.id,
           email,
-          phone: phone || existingOwner.phone,
+          name: fullName || null,
+          phone: phone || null,
           passwordHash,
-          status: 'Active',
-          mustChangePassword: false,
           lastLogin: nowIso,
-        };
-        await tx.updateUser(activatedUser);
+        });
+        if (!claimedUser) {
+          await tx.insertAuditLog(
+            buildAuditLog({
+              user: null,
+              action: 'SUPER_ADMIN_SETUP_BLOCKED',
+              module: 'Auth',
+              recordType: 'User',
+              recordId: existingOwner.id,
+              description: `Blocked duplicate first-run Super Admin claim attempt for ${email}.`,
+              success: false,
+              reason: 'Main Admin account was already claimed',
+              ipAddress: ip,
+            }),
+          );
+          return {
+            ok: false as const,
+            status: 409,
+            error: 'Super Admin setup has already been completed and is permanently locked.',
+          };
+        }
+        activatedUser = claimedUser;
       } else {
         activatedUser = {
           id: 'usr-main-1',
