@@ -3,7 +3,6 @@ import { hashPassword } from '../crypto.ts';
 import { buildAuditLog } from '../middleware/auth.ts';
 import type { IClinicRepository } from '../store/types.ts';
 import { normalizeEmail, validateNewPasswordPolicy } from '../../shared/profileRules.ts';
-import { isSuperAdmin } from '../../shared/rbac.ts';
 
 export interface SuperAdminRecoveryResult {
   userId: string;
@@ -54,21 +53,21 @@ export async function recoverSuperAdminPassword(params: {
     await tx.acquireSuperAdminSetupLock();
 
     const allUsers = await tx.listUsers();
-    const superAdmins = allUsers.filter((u) => isSuperAdmin(u) || u.role === 'SUPER_ADMIN');
+    const primaryOwners = allUsers.filter((u) => u.isMainAdmin);
 
-    if (superAdmins.length === 0) {
-      throw new Error('Recovery aborted: No Super Admin account exists in the database.');
+    if (primaryOwners.length === 0) {
+      throw new Error('Recovery aborted: No Primary Super Admin account exists in the database.');
     }
-    if (superAdmins.length > 1) {
+    if (primaryOwners.length > 1) {
       throw new Error(
-        `Recovery aborted: Expected exactly 1 Super Admin account, found ${superAdmins.length}. Manual database inspection required.`,
+        `Recovery aborted: Expected exactly 1 Primary Super Admin account, found ${primaryOwners.length}. Manual database inspection required.`,
       );
     }
 
-    const owner = superAdmins[0];
+    const owner = primaryOwners[0];
     if (!owner.isMainAdmin || owner.role !== 'SUPER_ADMIN') {
       throw new Error(
-        'Recovery aborted: Account integrity check failed (owner must have role SUPER_ADMIN and is_main_admin = TRUE).',
+        'Recovery aborted: Account integrity check failed (Primary Super Admin must have role SUPER_ADMIN and is_main_admin = TRUE).',
       );
     }
     if (owner.status !== 'Active') {

@@ -59,7 +59,8 @@ const SESSION_STATUSES: SessionStatus[] = [
 ];
 
 export function EecpPage({ machinesFocus = false }: { machinesFocus?: boolean }) {
-  const { isSuperAdmin, can } = useAuth();
+  const { can } = useAuth();
+  const canManageMachines = can('eecp.manage_machines');
   const [data, setData] = useState<EecpPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -454,7 +455,7 @@ export function EecpPage({ machinesFocus = false }: { machinesFocus?: boolean })
                 Open Treatment Ledger
               </Link>
             )}
-            {isSuperAdmin && can('eecp.manage_machines') && (
+            {canManageMachines && (
               <button
                 type="button"
                 onClick={openAddMachineModal}
@@ -505,7 +506,7 @@ export function EecpPage({ machinesFocus = false }: { machinesFocus?: boolean })
                   {m.status}
                 </span>
               </div>
-              {isSuperAdmin && can('eecp.manage_machines') && (
+              {canManageMachines && (
                 <div className="space-y-1.5 pt-1 border-t border-slate-200/80">
                   <div className="flex items-center gap-1 flex-wrap">
                     {(['Available', 'In Use', 'Maintenance'] as MachineStatus[]).map((st) => (
@@ -804,7 +805,7 @@ export function EecpPage({ machinesFocus = false }: { machinesFocus?: boolean })
       )}
 
       {/* Create / Edit Machine Modal (SUPER_ADMIN only) */}
-      {showMachineModal && isSuperAdmin && (
+      {showMachineModal && canManageMachines && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">

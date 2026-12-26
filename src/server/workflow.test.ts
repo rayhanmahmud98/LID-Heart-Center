@@ -586,10 +586,21 @@ test('PostgreSQL Drizzle schema and SQL migrations (0001 + 0002 + 0004) define e
     combinedSql.matchAll(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS\s+([a-z_]+)/g),
   ).map((m) => m[1]);
 
+  const migration0006 = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/db/migrations/0006_multi_super_admin.sql'),
+    'utf8',
+  );
+  const droppedIndexes = new Set(
+    Array.from(
+      migration0006.matchAll(/DROP INDEX IF EXISTS\s+([a-z_]+)/g),
+    ).map((m) => m[1]),
+  );
+
   for (const idxName of schemaIndexes) {
     assert.ok(sqlIndexes.includes(idxName), `SQL migrations missing index ${idxName}`);
   }
   for (const idxName of sqlIndexes) {
+    if (droppedIndexes.has(idxName)) continue;
     assert.ok(schemaIndexes.includes(idxName), `Drizzle schema missing index ${idxName}`);
   }
 
@@ -597,6 +608,8 @@ test('PostgreSQL Drizzle schema and SQL migrations (0001 + 0002 + 0004) define e
   assert.match(migration0002, /CREATE TRIGGER trg_protect_main_admin/);
   assert.match(migration0001, /uq_single_main_admin/);
   assert.match(migration0002, /uq_single_super_admin/);
+  assert.match(migration0006, /DROP INDEX IF EXISTS uq_single_super_admin/);
+  assert.match(migration0006, /permission_version/);
   assert.match(migration0002, /chk_users_role/);
   assert.match(migration0002, /uq_detox_completed_session_per_enrollment/);
   assert.match(migration0002, /uq_diet_daily_log_card_date/);

@@ -67,6 +67,7 @@ export const users = pgTable(
     profilePhotoUpdatedAt: timestamp('profile_photo_updated_at'),
     mustChangePassword: boolean('must_change_password').notNull().default(false),
     emailVerifiedAt: timestamp('email_verified_at'),
+    permissionVersion: integer('permission_version').notNull().default(1),
     lastLogin: timestamp('last_login'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -77,9 +78,6 @@ export const users = pgTable(
     uniqueIndex('uq_single_main_admin')
       .on(table.isMainAdmin)
       .where(sql`${table.isMainAdmin} = TRUE`),
-    uniqueIndex('uq_single_super_admin')
-      .on(table.role)
-      .where(sql`${table.role} = 'SUPER_ADMIN'`),
   ],
 );
 

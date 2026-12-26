@@ -378,7 +378,14 @@ const LEGACY_PERMISSION_EXPANSIONS: Record<string, PermissionKey[]> = {
 
 /**
  * Normalizes raw permission arrays (including legacy v1 permission strings) into valid
- * Phase 2 granular PermissionKey arrays while strictly reserving owner-only keys for SUPER_ADMIN.
+ * Phase 2 granular PermissionKey arrays.
+ *
+ * Explicitly granted master-catalog permissions (SUPER_ADMIN_ONLY_PERMISSIONS) are preserved
+ * here so that grants assigned by the Primary Super Admin actually persist and take effect.
+ * Assignment authority is enforced server-side by assertPermissionAssignmentAllowed().
+ *
+ * Legacy auto-additions (expenses.create -> expenses.edit, reports.view -> reports.export)
+ * were removed from runtime normalization so explicit revocation of individual permissions works.
  */
 export function normalizePermissions(
   rawPermissions: readonly string[] | undefined | null,
@@ -398,23 +405,25 @@ export function normalizePermissions(
       continue;
     }
     if (ALL_PERMISSION_SET.has(raw)) {
-      const key = raw as PermissionKey;
-      if (!SUPER_ADMIN_ONLY_PERMISSIONS.has(key)) {
-        out.add(key);
-      }
+      out.add(raw as PermissionKey);
     }
   }
 
-  // Legacy users with expenses.create also held edit access on non-approved vouchers.
-  if (out.has('expenses.create')) {
-    out.add('expenses.edit');
-  }
-  // Legacy users with reports.view retain reports.export.
-  if (out.has('reports.view')) {
-    out.add('reports.export');
-  }
-
   return ALL_PERMISSIONS.filter((p) => out.has(p));
+}
+
+export function isPrimarySuperAdmin(
+  user: Pick<UserRecord, 'role' | 'isMainAdmin'> | null | undefined,
+): boolean {
+  if (!user) return false;
+  return Boolean(user.isMainAdmin && toCanonicalRole(user.role) === 'SUPER_ADMIN');
+}
+
+export function isSecondarySuperAdmin(
+  user: Pick<UserRecord, 'role' | 'isMainAdmin'> | null | undefined,
+): boolean {
+  if (!user) return false;
+  return Boolean(!user.isMainAdmin && toCanonicalRole(user.role) === 'SUPER_ADMIN');
 }
 
 export function isSuperAdmin(
@@ -424,13 +433,31 @@ export function isSuperAdmin(
   return Boolean(user.isMainAdmin || toCanonicalRole(user.role) === 'SUPER_ADMIN');
 }
 
+export type AccountTierLabel =
+  | 'Primary Super Admin'
+  | 'Secondary Super Admin'
+  | 'Admin'
+  | 'Manager'
+  | 'Employee';
+
+export function getAccountTierLabel(
+  user: Pick<UserRecord, 'role' | 'isMainAdmin'> | null | undefined,
+): AccountTierLabel {
+  if (!user) return 'Employee';
+  if (isPrimarySuperAdmin(user)) return 'Primary Super Admin';
+  if (isSecondarySuperAdmin(user)) return 'Secondary Super Admin';
+  const canonical = toCanonicalRole(user.role);
+  if (canonical === 'ADMIN') return 'Admin';
+  if (canonical === 'MANAGER') return 'Manager';
+  return 'Employee';
+}
+
 export function hasPermission(
   user: Pick<UserRecord, 'role' | 'permissions' | 'isMainAdmin' | 'status'>,
   permission: PermissionKey,
 ): boolean {
   if (user.status !== 'Active') return false;
   if (isSuperAdmin(user)) return true;
-  if (SUPER_ADMIN_ONLY_PERMISSIONS.has(permission)) return false;
   return normalizePermissions(user.permissions, user.role).includes(permission);
 }
 
@@ -448,25 +475,59 @@ export function hasAllPermissions(
   return permissions.every((p) => hasPermission(user, p));
 }
 
+/**
+ * Ensures only the Primary Super Admin may grant or revoke owner-level master-catalog
+ * permissions (doctors.manage, doctors.fees.manage, cabins.manage, eecp.manage_machines,
+ * expenses.categories.manage).
+ *
+ * When `previousPermissions` is provided, checks only the delta (added or removed keys)
+ * so Secondary Super Admins can manage operational permissions on an Admin without being
+ * blocked by an owner-catalog permission already granted by the Primary Super Admin.
+ */
 export function assertPermissionAssignmentAllowed(
   actor: Pick<UserRecord, 'role' | 'isMainAdmin'>,
   permissions: readonly string[],
+  previousPermissions?: readonly string[],
 ): void {
-  if (isSuperAdmin(actor)) return;
+  if (isPrimarySuperAdmin(actor)) return;
+
+  const nextSet = new Set(permissions);
+  if (previousPermissions) {
+    const prevSet = new Set(previousPermissions);
+    for (const ownerPerm of SUPER_ADMIN_ONLY_PERMISSIONS) {
+      if (nextSet.has(ownerPerm) !== prevSet.has(ownerPerm)) {
+        throw new Error(
+          `Forbidden: Only Primary Super Admin may grant or revoke owner master-catalog permission "${ownerPerm}".`,
+        );
+      }
+    }
+    return;
+  }
+
   for (const p of permissions) {
     if (SUPER_ADMIN_ONLY_PERMISSIONS.has(p as PermissionKey)) {
       throw new Error(
-        `Forbidden: Only Super Admin may grant ownership master-catalog permission "${p}".`,
+        `Forbidden: Only Primary Super Admin may grant owner master-catalog permission "${p}".`,
       );
     }
   }
 }
 
 /**
- * Enforces strict SUPER_ADMIN ownership-level protection rules:
- * - No other user/admin may delete, deactivate, suspend, demote, lock out, or strip permissions of SUPER_ADMIN.
- * - Cannot remove or demote the last active SUPER_ADMIN.
- * - Only SUPER_ADMIN can create/edit/deactivate/demote ADMIN accounts or transfer ownership.
+ * Enforces strict multi-tier RBAC hierarchy & protection rules:
+ *   PRIMARY SUPER ADMIN -> SECONDARY SUPER ADMIN -> ADMIN -> MANAGER -> EMPLOYEE
+ *
+ * - Primary Super Admin (isMainAdmin = true): never deleted, deactivated, demoted, stripped of
+ *   ownership, or modified through ordinary user-management operations.
+ * - Secondary Super Admin (role = SUPER_ADMIN, isMainAdmin = false):
+ *   * Can only be managed (deactivate/reactivate/edit/reset password) by Primary Super Admin.
+ *   * Cannot be hard-deleted (use deactivation).
+ *   * Cannot be promoted to Primary or demoted to a lower role.
+ *   * Cannot be deactivated if it is the last active SUPER_ADMIN.
+ * - Self-modification: no user may modify their own role, account status, or permissions
+ *   through administrative endpoints.
+ * - Admin accounts: may only be managed by Super Admins (Primary or Secondary).
+ * - Owner-catalog permissions: may only be granted or revoked by Primary Super Admin.
  */
 export function assertUserModificationAllowed(params: {
   actor: Pick<UserRecord, 'id' | 'role' | 'isMainAdmin' | 'permissions'>;
@@ -478,60 +539,112 @@ export function assertUserModificationAllowed(params: {
   isDelete?: boolean;
 }): void {
   const { actor, target, allUsers, nextRole, nextStatus, nextPermissions, isDelete } = params;
+  const actorIsPrimary = isPrimarySuperAdmin(actor);
   const actorIsSuperAdmin = isSuperAdmin(actor);
-  const targetIsSuperAdmin = isSuperAdmin(target);
+  const targetIsPrimary = isPrimarySuperAdmin(target);
+  const targetIsSecondary = isSecondarySuperAdmin(target);
   const nextCanonicalRole = nextRole ? toCanonicalRole(nextRole) : undefined;
   const targetCanonicalRole = toCanonicalRole(target.role);
 
-  if (targetIsSuperAdmin) {
-    if (!actorIsSuperAdmin) {
+  // Prevent self-escalation, self-deactivation, or self-demotion via admin endpoints.
+  if (actor.id === target.id) {
+    if (isDelete) {
+      throw new Error('Forbidden: You cannot deactivate or delete your own account.');
+    }
+    if (nextStatus && nextStatus !== target.status) {
+      throw new Error('Forbidden: You cannot change your own account status.');
+    }
+    if (nextCanonicalRole && nextCanonicalRole !== targetCanonicalRole) {
+      throw new Error('Forbidden: You cannot change your own role.');
+    }
+    if (nextPermissions !== undefined) {
+      const prevSorted = normalizePermissions(target.permissions, target.role).join(',');
+      const nextSorted = normalizePermissions(nextPermissions, target.role).join(',');
+      if (prevSorted !== nextSorted) {
+        throw new Error('Forbidden: You cannot modify your own permissions.');
+      }
+    }
+  }
+
+  // Primary Super Admin is permanently protected against all ordinary destructive/mutating ops.
+  if (targetIsPrimary) {
+    if (!actorIsPrimary) {
       throw new Error(
-        'Forbidden: Only the Super Admin (Clinic Owner) can modify the Super Admin account.',
+        'Forbidden: Only the Primary Super Admin (Clinic Owner) may manage the protected owner account. Modifications are blocked.',
       );
     }
     if (isDelete) {
-      throw new Error('Forbidden: The Super Admin account cannot be deleted.');
+      throw new Error('Forbidden: The Primary Super Admin account cannot be deleted.');
     }
     if (nextStatus && nextStatus !== 'Active') {
-      throw new Error('Forbidden: The Super Admin account cannot be deactivated or suspended.');
+      throw new Error('Forbidden: The Primary Super Admin account cannot be deactivated or suspended.');
     }
     if (nextCanonicalRole && nextCanonicalRole !== 'SUPER_ADMIN') {
-      const otherActiveSuperAdmins = allUsers.filter(
-        (u) =>
-          u.id !== target.id &&
-          isSuperAdmin(u) &&
-          u.status === 'Active',
-      );
-      if (otherActiveSuperAdmins.length === 0) {
-        throw new Error('Forbidden: Cannot demote the last active Super Admin.');
-      }
-      throw new Error('Forbidden: Ownership transfer or Super Admin demotion is blocked.');
+      throw new Error('Forbidden: The Primary Super Admin cannot be demoted or stripped of ownership.');
     }
     if (nextPermissions) {
       const normalized = normalizePermissions(nextPermissions, 'SUPER_ADMIN');
       if (normalized.length < ALL_PERMISSIONS.length) {
-        throw new Error('Forbidden: Cannot remove permissions from the Super Admin account.');
+        throw new Error('Forbidden: Cannot remove permissions from the Primary Super Admin account.');
       }
     }
   }
 
-  if (nextCanonicalRole === 'SUPER_ADMIN' && !targetIsSuperAdmin) {
-    throw new Error('Forbidden: Ownership transfer to another account is restricted.');
+  // Secondary Super Admin governance: Primary Super Admin only.
+  if (targetIsSecondary) {
+    if (!actorIsPrimary) {
+      throw new Error(
+        'Forbidden: Only the Primary Super Admin may manage Secondary Super Admin accounts.',
+      );
+    }
+    if (isDelete) {
+      throw new Error(
+        'Forbidden: Secondary Super Admin accounts cannot be hard-deleted. Use deactivation instead.',
+      );
+    }
+    if (nextCanonicalRole && nextCanonicalRole !== 'SUPER_ADMIN') {
+      throw new Error(
+        'Forbidden: Secondary Super Admin cannot be demoted. Deactivate the account instead.',
+      );
+    }
+    if (nextStatus && nextStatus !== 'Active' && target.status === 'Active') {
+      const otherActiveSuperAdmins = allUsers.filter(
+        (u) => u.id !== target.id && isSuperAdmin(u) && u.status === 'Active',
+      );
+      if (otherActiveSuperAdmins.length === 0) {
+        throw new Error('Forbidden: Cannot deactivate the last active Super Admin.');
+      }
+    }
+    if (nextPermissions) {
+      const normalized = normalizePermissions(nextPermissions, 'SUPER_ADMIN');
+      if (normalized.length < ALL_PERMISSIONS.length) {
+        throw new Error('Forbidden: Cannot remove operational permissions from a Super Admin account.');
+      }
+    }
   }
 
+  // Block promoting non-SUPER_ADMIN accounts through ordinary PATCH; use Primary-only creation endpoint.
+  if (nextCanonicalRole === 'SUPER_ADMIN' && !isSuperAdmin(target)) {
+    throw new Error(
+      'Forbidden: Super Admin accounts can only be created by the Primary Super Admin via the dedicated Super Admin management flow.',
+    );
+  }
+
+  // Only Super Admins (Primary or Secondary) may manage Admin accounts.
   if ((targetCanonicalRole === 'ADMIN' || nextCanonicalRole === 'ADMIN') && !actorIsSuperAdmin) {
-    throw new Error('Forbidden: Only the Super Admin may manage Admin accounts.');
+    throw new Error('Forbidden: Only a Super Admin may manage Admin accounts.');
   }
 
   if (nextPermissions) {
-    assertPermissionAssignmentAllowed(actor, nextPermissions);
+    assertPermissionAssignmentAllowed(actor, nextPermissions, target.permissions);
   }
 }
 
 /**
  * Administrative staff password reset permission matrix:
- * - SUPER_ADMIN: can reset ADMIN, MANAGER, EMPLOYEE (never self or another SUPER_ADMIN)
- * - ADMIN: can reset MANAGER, EMPLOYEE (never self, ADMIN, or SUPER_ADMIN)
+ * - PRIMARY SUPER ADMIN: can reset SECONDARY SUPER ADMIN, ADMIN, MANAGER, EMPLOYEE (never self or Primary)
+ * - SECONDARY SUPER ADMIN: can reset ADMIN, MANAGER, EMPLOYEE (never self, Primary, or Secondary)
+ * - ADMIN: can reset MANAGER, EMPLOYEE (never self, ADMIN, Primary, or Secondary)
  * - MANAGER / EMPLOYEE: cannot reset any passwords
  * - Inactive/Suspended actors cannot reset passwords
  */
@@ -543,14 +656,24 @@ export function canResetUserPassword(
   if (actor.status !== 'Active') return false;
   if (actor.id === target.id) return false;
 
-  const actorRole = toCanonicalRole(actor.role);
-  const targetRole = toCanonicalRole(target.role);
-
-  if (target.isMainAdmin || targetRole === 'SUPER_ADMIN') {
+  // Primary Super Admin password can NEVER be reset by anyone via ordinary endpoints.
+  if (isPrimarySuperAdmin(target)) {
     return false;
   }
 
-  if (isSuperAdmin(actor) || actorRole === 'SUPER_ADMIN') {
+  const actorRole = toCanonicalRole(actor.role);
+  const targetRole = toCanonicalRole(target.role);
+
+  if (isPrimarySuperAdmin(actor)) {
+    return (
+      isSecondarySuperAdmin(target) ||
+      targetRole === 'ADMIN' ||
+      targetRole === 'MANAGER' ||
+      targetRole === 'EMPLOYEE'
+    );
+  }
+
+  if (isSecondarySuperAdmin(actor)) {
     return targetRole === 'ADMIN' || targetRole === 'MANAGER' || targetRole === 'EMPLOYEE';
   }
 
@@ -560,4 +683,5 @@ export function canResetUserPassword(
 
   return false;
 }
+
 

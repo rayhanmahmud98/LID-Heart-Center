@@ -54,18 +54,6 @@ function RequirePermission({
   return <>{children}</>;
 }
 
-function RequireSuperAdmin({ children }: { children: ReactNode }) {
-  const { isSuperAdmin } = useAuth();
-  if (!isSuperAdmin) {
-    return (
-      <div className="bg-white border border-red-200 rounded-xl p-6 text-sm text-red-800">
-        Access Restricted: This master catalog module is reserved exclusively for Super Admin (Clinic Owner).
-      </div>
-    );
-  }
-  return <>{children}</>;
-}
-
 function AuthenticatedRoutes() {
   const { user, loading } = useAuth();
 
@@ -131,11 +119,9 @@ function AuthenticatedRoutes() {
         <Route
           path="/eecp/machines"
           element={
-            <RequireSuperAdmin>
-              <RequirePermission permission="eecp.manage_machines">
-                <EecpPage machinesFocus />
-              </RequirePermission>
-            </RequireSuperAdmin>
+            <RequirePermission permission="eecp.manage_machines">
+              <EecpPage machinesFocus />
+            </RequirePermission>
           }
         />
         <Route
@@ -173,11 +159,9 @@ function AuthenticatedRoutes() {
         <Route
           path="/doctors/fees"
           element={
-            <RequireSuperAdmin>
-              <RequirePermission permission="doctors.fees.manage">
-                <DoctorsPage defaultTab="fees" />
-              </RequirePermission>
-            </RequireSuperAdmin>
+            <RequirePermission permission="doctors.fees.manage">
+              <DoctorsPage defaultTab="fees" />
+            </RequirePermission>
           }
         />
         <Route
@@ -191,11 +175,9 @@ function AuthenticatedRoutes() {
         <Route
           path="/expense-categories"
           element={
-            <RequireSuperAdmin>
-              <RequirePermission permission="expenses.categories.manage">
-                <ExpenseCategoriesPage />
-              </RequirePermission>
-            </RequireSuperAdmin>
+            <RequirePermission permission="expenses.categories.manage">
+              <ExpenseCategoriesPage />
+            </RequirePermission>
           }
         />
         <Route

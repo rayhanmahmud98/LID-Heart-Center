@@ -129,7 +129,8 @@ function createStatefulMockPgPool(options: {
             trimmed.includes('Service Expansion & Role Consolidation Migration (0002)') ||
             trimmed.includes('Self-Service User Profile Fields Migration (0003)') ||
             trimmed.includes('Auth & Account Security Upgrade Migration (0004)') ||
-            trimmed.includes('Harden Main Admin / SUPER_ADMIN Protection Trigger (0005)')
+            trimmed.includes('Harden Main Admin / SUPER_ADMIN Protection Trigger (0005)') ||
+            trimmed.includes('Multi-Super-Admin Hierarchy & Permission Versioning (0006)')
           ) {
             migrationSqlExecutions.push(trimmed);
             return { rows: [] };
@@ -242,21 +243,21 @@ test('stripOuterTransactionStatements removes only top-level BEGIN/COMMIT while 
 
   // All migration files on disk must already omit outer BEGIN/COMMIT
   const loaded = loadMigrationsFromDisk();
-  assert.equal(loaded.length, 5);
+  assert.equal(loaded.length, 6);
   for (const m of loaded) {
     assert.equal(/^\s*BEGIN\s*;/im.test(m.rawSql), false, `${m.filename} should not contain top-level BEGIN;`);
     assert.equal(/^\s*COMMIT\s*;/im.test(m.rawSql), false, `${m.filename} should not contain top-level COMMIT;`);
   }
 });
 
-test('Fresh database runs 0001–0005 atomically and repeated startups never rerun completed migrations', async () => {
+test('Fresh database runs 0001–0006 atomically and repeated startups never rerun completed migrations', async () => {
   const sim = createStatefulMockPgPool();
 
   // Startup #1 (fresh database)
   const repo1 = new PostgresRepository(sim.pool);
   const status1 = await repo1.getStorageStatus();
   assert.equal(status1.postgresConnected, true);
-  assert.equal(sim.migrationSqlExecutions.length, 5);
+  assert.equal(sim.migrationSqlExecutions.length, 6);
   assert.deepEqual(
     sim.getCommittedMigrations().map((m) => ({ filename: m.filename, adopted: m.adopted })),
     [
@@ -265,13 +266,14 @@ test('Fresh database runs 0001–0005 atomically and repeated startups never rer
       { filename: '0003_user_profile_fields.sql', adopted: false },
       { filename: '0004_auth_security_upgrade.sql', adopted: false },
       { filename: '0005_harden_main_admin_trigger.sql', adopted: false },
+      { filename: '0006_multi_super_admin.sql', adopted: false },
     ],
   );
   // Each migration executed inside its own atomic BEGIN ... INSERT schema_migrations ... COMMIT
   const beginCount = sim.executedSql.filter((q) => /^BEGIN$/i.test(q.sql)).length;
   const commitCount = sim.executedSql.filter((q) => /^COMMIT$/i.test(q.sql)).length;
-  assert.equal(beginCount, 5);
-  assert.equal(commitCount, 5);
+  assert.equal(beginCount, 6);
+  assert.equal(commitCount, 6);
 
   // Startup #2 & #3 (simulating application restarts / multiple Render instances)
   const repo2 = new PostgresRepository(sim.pool);
@@ -283,11 +285,11 @@ test('Fresh database runs 0001–0005 atomically and repeated startups never rer
   assert.equal(status3.postgresConnected, true);
 
   // Zero additional migration SQL executions across repeated startups
-  assert.equal(sim.migrationSqlExecutions.length, 5);
+  assert.equal(sim.migrationSqlExecutions.length, 6);
   assert.ok(sim.releaseCalls.every((r) => r === undefined));
 });
 
-test('Pre-existing Render database (0001 + 0002 present, schema_migrations empty) adopts 0001 & 0002 and runs ONLY 0003, 0004, and 0005', async () => {
+test('Pre-existing Render database (0001 + 0002 present, schema_migrations empty) adopts 0001 & 0002 and runs ONLY 0003, 0004, 0005, and 0006', async () => {
   const existing0001And0002 = buildSnapshotForMigrations([
     '0001_initial_schema.sql',
     '0002_service_expansion.sql',
@@ -303,11 +305,12 @@ test('Pre-existing Render database (0001 + 0002 present, schema_migrations empty
   const status1 = await repo1.getStorageStatus();
   assert.equal(status1.postgresConnected, true);
 
-  // 0001 and 0002 were adopted (NOT re-executed), and ONLY 0003, 0004, and 0005 ran!
-  assert.equal(sim.migrationSqlExecutions.length, 3);
+  // 0001 and 0002 were adopted (NOT re-executed), and ONLY 0003, 0004, 0005, and 0006 ran!
+  assert.equal(sim.migrationSqlExecutions.length, 4);
   assert.ok(sim.migrationSqlExecutions[0].includes('0003'));
   assert.ok(sim.migrationSqlExecutions[1].includes('0004'));
   assert.ok(sim.migrationSqlExecutions[2].includes('0005'));
+  assert.ok(sim.migrationSqlExecutions[3].includes('0006'));
 
   assert.deepEqual(
     sim.getCommittedMigrations().map((m) => ({ filename: m.filename, adopted: m.adopted })),
@@ -317,6 +320,7 @@ test('Pre-existing Render database (0001 + 0002 present, schema_migrations empty
       { filename: '0003_user_profile_fields.sql', adopted: false },
       { filename: '0004_auth_security_upgrade.sql', adopted: false },
       { filename: '0005_harden_main_admin_trigger.sql', adopted: false },
+      { filename: '0006_multi_super_admin.sql', adopted: false },
     ],
   );
 
@@ -324,10 +328,10 @@ test('Pre-existing Render database (0001 + 0002 present, schema_migrations empty
   const repo2 = new PostgresRepository(sim.pool);
   const status2 = await repo2.getStorageStatus();
   assert.equal(status2.postgresConnected, true);
-  assert.equal(sim.migrationSqlExecutions.length, 3);
+  assert.equal(sim.migrationSqlExecutions.length, 4);
 });
 
-test('Pre-existing database (0001–0004 present, schema_migrations empty) adopts 0001–0004 and applies ONLY 0005 trigger hardening', async () => {
+test('Pre-existing database (0001–0004 present, schema_migrations empty) adopts 0001–0004 and applies ONLY 0005 and 0006 without dropping triggers', async () => {
   const fullSnapshot = buildSnapshotForMigrations([
     '0001_initial_schema.sql',
     '0002_service_expansion.sql',
@@ -344,12 +348,17 @@ test('Pre-existing database (0001–0004 present, schema_migrations empty) adopt
     '0003_user_profile_fields.sql',
     '0004_auth_security_upgrade.sql',
   ]);
-  assert.deepEqual(summary.applied, ['0005_harden_main_admin_trigger.sql']);
-  assert.equal(sim.migrationSqlExecutions.length, 1);
-  assert.ok(sim.migrationSqlExecutions[0].includes('CREATE OR REPLACE FUNCTION protect_main_admin_account()'));
-  const execNoComments = sim.migrationSqlExecutions[0].replace(/--[^\n]*/g, '');
-  assert.equal(/DROP\s+TRIGGER/i.test(execNoComments), false);
-  assert.equal(/DISABLE\s+TRIGGER/i.test(execNoComments), false);
+  assert.deepEqual(summary.applied, [
+    '0005_harden_main_admin_trigger.sql',
+    '0006_multi_super_admin.sql',
+  ]);
+  assert.equal(sim.migrationSqlExecutions.length, 2);
+  for (const execSql of sim.migrationSqlExecutions) {
+    assert.ok(execSql.includes('CREATE OR REPLACE FUNCTION protect_main_admin_account()'));
+    const execNoComments = execSql.replace(/--[^\n]*/g, '');
+    assert.equal(/DROP\s+TRIGGER/i.test(execNoComments), false);
+    assert.equal(/DISABLE\s+TRIGGER/i.test(execNoComments), false);
+  }
 });
 
 test('Incomplete or inconsistent pre-existing schema halts initialization and reports exact missing objects without rerunning migrations', async () => {
@@ -457,4 +466,54 @@ test('Failed migration rolls back cleanly, never records applied status, avoids 
   } finally {
     console.error = origError;
   }
+});
+
+test('Pre-0006 adoption still requires uq_single_super_admin, while post-0006 adoption succeeds after uq_single_super_admin is dropped', () => {
+  // Pre-0006 DB (0001–0005 present, 0006 NOT present) missing uq_single_super_admin -> MUST reject
+  const pre0006MissingIdx = buildSnapshotForMigrations([
+    '0001_initial_schema.sql',
+    '0002_service_expansion.sql',
+    '0003_user_profile_fields.sql',
+    '0004_auth_security_upgrade.sql',
+    '0005_harden_main_admin_trigger.sql',
+  ]);
+  const preIndexes = new Set(pre0006MissingIdx.indexes);
+  preIndexes.delete('uq_single_super_admin');
+  assert.throws(
+    () =>
+      evaluateExistingSchemaAdoption(
+        { ...pre0006MissingIdx, indexes: preIndexes },
+        MIGRATION_DEFINITIONS,
+      ),
+    (err: unknown) => {
+      assert.ok(err instanceof MigrationSchemaInconsistencyError);
+      assert.equal(err.migrationFilename, '0002_service_expansion.sql');
+      assert.ok(err.missingObjects.includes('index:uq_single_super_admin'));
+      return true;
+    },
+  );
+
+  // Post-0006 DB (0001–0006 present, uq_single_super_admin intentionally dropped) -> MUST adopt all 6 cleanly
+  const post0006Snapshot = buildSnapshotForMigrations([
+    '0001_initial_schema.sql',
+    '0002_service_expansion.sql',
+    '0003_user_profile_fields.sql',
+    '0004_auth_security_upgrade.sql',
+    '0005_harden_main_admin_trigger.sql',
+    '0006_multi_super_admin.sql',
+  ]);
+  const postIndexes = new Set(post0006Snapshot.indexes);
+  postIndexes.delete('uq_single_super_admin');
+  const result = evaluateExistingSchemaAdoption(
+    { ...post0006Snapshot, indexes: postIndexes },
+    MIGRATION_DEFINITIONS,
+  );
+  assert.deepEqual(result.adoptFilenames, [
+    '0001_initial_schema.sql',
+    '0002_service_expansion.sql',
+    '0003_user_profile_fields.sql',
+    '0004_auth_security_upgrade.sql',
+    '0005_harden_main_admin_trigger.sql',
+    '0006_multi_super_admin.sql',
+  ]);
 });

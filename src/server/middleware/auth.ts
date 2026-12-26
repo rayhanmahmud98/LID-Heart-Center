@@ -10,6 +10,7 @@ import type { StoredUserRecord } from '../seed/demoData.ts';
 import {
   hasAnyPermission,
   hasPermission,
+  isPrimarySuperAdmin,
   isSuperAdmin,
   normalizePermissions,
   toCanonicalRole,
@@ -243,6 +244,7 @@ export function sanitizeUser(u: StoredUserRecord): UserRecord {
     profilePhotoUpdatedAt: safe.profilePhotoUpdatedAt ?? null,
     mustChangePassword: Boolean(safe.mustChangePassword),
     emailVerifiedAt: safe.emailVerifiedAt ?? null,
+    permissionVersion: safe.permissionVersion ?? 1,
   };
 }
 
@@ -346,6 +348,7 @@ export async function requireAuth(
     req.authUser = resolved.user;
     req.authTokenHash = resolved.tokenHash;
     req.authSource = resolved.authSource;
+    res.setHeader('X-Permission-Version', String(resolved.user.permissionVersion ?? 1));
 
     const cleanPath = (req.originalUrl || req.url || '').split('?')[0];
     if (resolved.user.mustChangePassword && !MUST_CHANGE_PASSWORD_ALLOWED_PATHS.has(cleanPath)) {
@@ -453,6 +456,37 @@ export function requireSuperAdmin(moduleName: string) {
       );
       res.status(403).json({
         error: 'Forbidden: Only Super Admin (Clinic Owner) may perform this operation.',
+      });
+      return;
+    }
+    next();
+  };
+}
+
+export function requirePrimarySuperAdmin(moduleName: string) {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+    const user = req.authUser;
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isPrimarySuperAdmin(user)) {
+      const repo = getRepository();
+      await repo.appendAuditLog(
+        buildAuditLog({
+          user,
+          action: 'ACCESS_DENIED',
+          module: moduleName,
+          recordType: 'Role',
+          recordId: 'PRIMARY_SUPER_ADMIN',
+          description: `Blocked non-Primary Super Admin access attempt by ${user.name} (${user.role}) on ${req.method} ${req.originalUrl}.`,
+          success: false,
+          reason: 'Primary Super Admin (Clinic Owner) authority required.',
+          ipAddress: getClientIp(req),
+        }),
+      );
+      res.status(403).json({
+        error: 'Forbidden: Only the Primary Super Admin (Clinic Owner) may perform this operation.',
       });
       return;
     }

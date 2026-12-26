@@ -389,13 +389,14 @@ test('Server-side Super Admin recovery enforces integrity checks, revokes sessio
     /initial setup/i,
   );
 
-  // 2. Multiple SUPER_ADMIN accounts abort recovery
+  // 2. Multiple Primary Super Admin accounts (is_main_admin = true) abort recovery
   const multiDataset = buildDemoDataset();
   const extraOwner = {
     ...multiDataset.users.find((u) => u.role === 'SUPER_ADMIN')!,
     id: 'usr-extra-owner',
     userCode: 'USR-999',
     email: 'rogue-owner@clinic.com',
+    isMainAdmin: true,
     passwordHash: hashPassword('RoguePass1'),
   };
   multiDataset.users.find((u) => u.role === 'SUPER_ADMIN')!.passwordHash = hashPassword('OwnerOldPass1');
@@ -407,7 +408,7 @@ test('Server-side Super Admin recovery enforces integrity checks, revokes sessio
         newPassword: 'RecoveredPass1',
         confirmPassword: 'RecoveredPass1',
       }),
-    /Expected exactly 1 Super Admin/i,
+    /Expected exactly 1 Primary Super Admin/i,
   );
 
   // 3. Valid single active claimed SUPER_ADMIN recovery

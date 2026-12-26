@@ -851,7 +851,7 @@ test('Migration 0003 and PostgresRepository stay aligned on all 9 self-service p
 
   const updateCall = executedSql.find((q) => /UPDATE users SET/i.test(q.text));
   assert.ok(updateCall, 'Expected UPDATE users query');
-  assert.equal(updateCall.params?.length, 21);
+  assert.equal(updateCall.params?.length, 22);
   assert.equal(updateCall.params?.[0], 'usr-rec-1');
   assert.equal(updateCall.params?.[9], '1996-05-12');
   assert.equal(updateCall.params?.[10], 'Female');
@@ -859,4 +859,6 @@ test('Migration 0003 and PostgresRepository stay aligned on all 9 self-service p
   assert.equal(updateCall.params?.[17], '2026-05-01T10:00:00.000Z');
   assert.equal(updateCall.params?.[18], false);
   assert.equal(updateCall.params?.[19], null);
+  assert.equal(updateCall.params?.[20], 1);
+  assert.equal(updateCall.params?.[21], null);
 });

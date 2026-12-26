@@ -187,9 +187,9 @@ export class PostgresRepository implements IClinicRepository {
            is_main_admin, status, date_of_birth, gender, address, area_location,
            emergency_contact_name, emergency_contact_phone, profile_photo_path,
            profile_photo_mime, profile_photo_updated_at, must_change_password, email_verified_at,
-           last_login, created_at
+           permission_version, last_login, created_at
          )
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
          ON CONFLICT (id) DO UPDATE SET
            name=EXCLUDED.name, email=EXCLUDED.email, phone=EXCLUDED.phone,
            password_hash=EXCLUDED.password_hash, permissions=EXCLUDED.permissions,
@@ -205,8 +205,9 @@ export class PostgresRepository implements IClinicRepository {
            profile_photo_updated_at=EXCLUDED.profile_photo_updated_at,
            must_change_password=EXCLUDED.must_change_password,
            email_verified_at=EXCLUDED.email_verified_at,
-           status=CASE WHEN users.is_main_admin THEN users.status ELSE EXCLUDED.status END,
-           role=CASE WHEN users.is_main_admin THEN users.role ELSE EXCLUDED.role END,
+           permission_version=GREATEST(users.permission_version, EXCLUDED.permission_version),
+           status=CASE WHEN users.is_main_admin OR users.role = 'SUPER_ADMIN' THEN users.status ELSE EXCLUDED.status END,
+           role=CASE WHEN users.is_main_admin OR users.role = 'SUPER_ADMIN' THEN users.role ELSE EXCLUDED.role END,
            last_login=EXCLUDED.last_login, updated_at=NOW()`,
         [
           u.id,
@@ -231,6 +232,7 @@ export class PostgresRepository implements IClinicRepository {
           u.profilePhotoUpdatedAt ?? null,
           Boolean(u.mustChangePassword),
           u.emailVerifiedAt ?? null,
+          u.permissionVersion ?? 1,
           u.lastLogin,
           u.createdAt,
         ],
@@ -921,6 +923,7 @@ export class PostgresRepository implements IClinicRepository {
       profilePhotoUpdatedAt: r.profile_photo_updated_at ? toIso(r.profile_photo_updated_at) : null,
       mustChangePassword: Boolean(r.must_change_password),
       emailVerifiedAt: r.email_verified_at ? toIso(r.email_verified_at) : null,
+      permissionVersion: Number(r.permission_version ?? 1),
       createdAt: toIso(r.created_at),
       lastLogin: r.last_login ? toIso(r.last_login) : null,
     };
@@ -1034,9 +1037,9 @@ export class PostgresRepository implements IClinicRepository {
              is_main_admin, status, date_of_birth, gender, address, area_location,
              emergency_contact_name, emergency_contact_phone, profile_photo_path,
              profile_photo_mime, profile_photo_updated_at, must_change_password, email_verified_at,
-             last_login, created_at
+             permission_version, last_login, created_at
            )
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
           [
             u.id,
             u.userCode,
@@ -1060,6 +1063,7 @@ export class PostgresRepository implements IClinicRepository {
             u.profilePhotoUpdatedAt ?? null,
             Boolean(u.mustChangePassword),
             u.emailVerifiedAt ?? null,
+            u.permissionVersion ?? 1,
             u.lastLogin,
             u.createdAt,
           ],
@@ -1076,7 +1080,7 @@ export class PostgresRepository implements IClinicRepository {
              emergency_contact_name=$14, emergency_contact_phone=$15,
              profile_photo_path=$16, profile_photo_mime=$17, profile_photo_updated_at=$18,
              must_change_password=$19, email_verified_at=$20,
-             last_login=$21, updated_at=NOW()
+             permission_version=$21, last_login=$22, updated_at=NOW()
            WHERE id=$1`,
           [
             u.id,
@@ -1099,6 +1103,7 @@ export class PostgresRepository implements IClinicRepository {
             u.profilePhotoUpdatedAt ?? null,
             Boolean(u.mustChangePassword),
             u.emailVerifiedAt ?? null,
+            u.permissionVersion ?? 1,
             u.lastLogin,
           ],
         );
@@ -3600,7 +3605,7 @@ export class PostgresRepository implements IClinicRepository {
       `SELECT s.*, u.id AS u_id, u.user_code, u.name, u.email, u.phone, u.password_hash, u.role, u.legacy_role, u.permissions, u.is_main_admin, u.status,
               u.date_of_birth, u.gender, u.address, u.area_location, u.emergency_contact_name, u.emergency_contact_phone,
               u.profile_photo_path, u.profile_photo_mime, u.profile_photo_updated_at, u.must_change_password, u.email_verified_at,
-              u.last_login, u.created_at AS u_created_at
+              u.permission_version, u.last_login, u.created_at AS u_created_at
        FROM user_sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW() AND u.status = 'Active'
@@ -3645,6 +3650,7 @@ export class PostgresRepository implements IClinicRepository {
         profilePhotoUpdatedAt: r.profile_photo_updated_at ? toIso(r.profile_photo_updated_at) : null,
         mustChangePassword: Boolean(r.must_change_password),
         emailVerifiedAt: r.email_verified_at ? toIso(r.email_verified_at) : null,
+        permissionVersion: Number(r.permission_version ?? 1),
         createdAt: toIso(r.u_created_at),
         lastLogin: r.last_login ? toIso(r.last_login) : null,
       },
@@ -3760,13 +3766,50 @@ export class PostgresRepository implements IClinicRepository {
       await client.query('DELETE FROM expense_categories');
       await client.query('DELETE FROM staff_profiles');
 
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('lid_super_admin_setup'))");
+
+      const existingPrimaryRes = await client.query<{ id: string }>(
+        'SELECT id FROM users WHERE is_main_admin = TRUE LIMIT 1',
+      );
+      const existingPrimaryId = existingPrimaryRes.rows[0]?.id ?? null;
+
+      // Never hard-delete Primary or Secondary SUPER_ADMIN accounts during backup restoration.
       const snapshotUserIds = (snapshot.users ?? []).map((u) => u.id);
       await client.query(
-        'DELETE FROM users WHERE is_main_admin = FALSE AND NOT (id = ANY($1::text[]))',
+        "DELETE FROM users WHERE is_main_admin = FALSE AND role <> 'SUPER_ADMIN' AND NOT (id = ANY($1::text[]))",
         [snapshotUserIds],
       );
 
-      const s = snapshot.settings;
+      // Safely deactivate Secondary Super Admins that are absent from the restored snapshot
+      // (preserving their rows & audit history) only when another active SUPER_ADMIN remains.
+      await client.query(
+        `UPDATE users
+            SET status = 'Inactive',
+                permission_version = permission_version + 1,
+                updated_at = NOW()
+          WHERE is_main_admin = FALSE
+            AND role = 'SUPER_ADMIN'
+            AND status = 'Active'
+            AND NOT (id = ANY($1::text[]))
+            AND EXISTS (
+              SELECT 1 FROM users keep_sa
+              WHERE keep_sa.role = 'SUPER_ADMIN'
+                AND keep_sa.status = 'Active'
+                AND (keep_sa.is_main_admin = TRUE OR keep_sa.id = ANY($1::text[]))
+            )`,
+        [snapshotUserIds],
+      );
+
+      // Prevent a backup snapshot from reassigning Primary ownership to a different user row.
+      const sanitizedUsers = (snapshot.users ?? []).map((u) => {
+        if (existingPrimaryId && u.id !== existingPrimaryId && u.isMainAdmin) {
+          return { ...u, isMainAdmin: false };
+        }
+        return u;
+      });
+      const safeSnapshot = { ...snapshot, users: sanitizedUsers };
+
+      const s = safeSnapshot.settings;
       const enforcedMode = isProductionRuntime() ? 'production' : s.environmentMode;
       await client.query(
         `UPDATE clinic_settings SET
@@ -3803,7 +3846,7 @@ export class PostgresRepository implements IClinicRepository {
         ],
       );
 
-      await this.insertFullDatasetRows(client, snapshot, {
+      await this.insertFullDatasetRows(client, safeSnapshot, {
         skipSettings: true,
         includeBackups: false,
       });

@@ -137,11 +137,20 @@ export class MemoryPreviewRepository implements IClinicRepository {
         if (state.users.some((u) => u.email.toLowerCase() === user.email.toLowerCase())) {
           throw new Error('A user with this email already exists.');
         }
-        state.users.push(clone(user));
+        if (user.isMainAdmin) {
+          if (user.role !== 'SUPER_ADMIN') {
+            throw new Error('Primary Super Admin must hold role SUPER_ADMIN.');
+          }
+          if (state.users.some((u) => u.isMainAdmin)) {
+            throw new Error('Unauthorized creation of additional Primary Super Admin account is blocked.');
+          }
+        }
+        state.users.push(clone({ ...user, permissionVersion: user.permissionVersion ?? 1 }));
       },
       updateUser: async (user) => {
         const idx = state.users.findIndex((u) => u.id === user.id);
         if (idx === -1) throw new Error('User not found.');
+        const current = state.users[idx];
         if (
           state.users.some(
             (u) => u.id !== user.id && u.email.toLowerCase() === user.email.toLowerCase(),
@@ -149,7 +158,31 @@ export class MemoryPreviewRepository implements IClinicRepository {
         ) {
           throw new Error('An account with this email address already exists.');
         }
-        state.users[idx] = clone(user);
+        if (current.isMainAdmin) {
+          if (user.status !== 'Active' || user.role !== 'SUPER_ADMIN' || !user.isMainAdmin) {
+            throw new Error(
+              'Primary Super Admin account cannot be deactivated, demoted, or have ownership removed.',
+            );
+          }
+        } else if (user.isMainAdmin) {
+          throw new Error('Secondary or non-owner account cannot be promoted to Primary Super Admin.');
+        } else if (current.role === 'SUPER_ADMIN') {
+          if (user.role !== 'SUPER_ADMIN') {
+            throw new Error('Secondary Super Admin cannot be demoted. Deactivate the account instead.');
+          }
+          if (user.status !== 'Active' && current.status === 'Active') {
+            const otherActiveSuper = state.users.filter(
+              (u) => u.id !== current.id && u.role === 'SUPER_ADMIN' && u.status === 'Active',
+            );
+            if (otherActiveSuper.length < 1) {
+              throw new Error('Cannot deactivate the last active Super Admin account.');
+            }
+          }
+        }
+        state.users[idx] = clone({
+          ...user,
+          permissionVersion: user.permissionVersion ?? current.permissionVersion ?? 1,
+        });
       },
       claimInitialMainAdmin: async ({ id, email, name, phone, passwordHash, lastLogin }) => {
         const idx = state.users.findIndex((u) => u.id === id);
@@ -829,7 +862,55 @@ export class MemoryPreviewRepository implements IClinicRepository {
         }
       }
       const existingBackups = clone(this.data.backups);
-      this.data = upcastBackupSnapshot(stored);
+      const existingUsers = clone(this.data.users);
+      const existingPrimary = existingUsers.find((u) => u.isMainAdmin) ?? null;
+      const restored = upcastBackupSnapshot(stored);
+      const snapshotUserIds = new Set(restored.users.map((u) => u.id));
+
+      const mergedUsers = restored.users.map((snapUser) => {
+        const current = existingUsers.find((u) => u.id === snapUser.id);
+        if (current) {
+          const isProtected = current.isMainAdmin || current.role === 'SUPER_ADMIN';
+          return {
+            ...snapUser,
+            isMainAdmin: current.isMainAdmin,
+            role: isProtected ? current.role : snapUser.role,
+            status: isProtected ? current.status : snapUser.status,
+            permissionVersion: Math.max(
+              current.permissionVersion ?? 1,
+              snapUser.permissionVersion ?? 1,
+            ),
+          };
+        }
+        // Prevent snapshot from creating a second Primary owner when one already exists
+        if (existingPrimary && snapUser.isMainAdmin) {
+          return { ...snapUser, isMainAdmin: false };
+        }
+        return snapUser;
+      });
+
+      // Preserve existing Primary and Secondary Super Admins that are absent from an older backup
+      for (const current of existingUsers) {
+        if (snapshotUserIds.has(current.id)) continue;
+        if (current.isMainAdmin) {
+          mergedUsers.push(current);
+        } else if (current.role === 'SUPER_ADMIN') {
+          const hasOtherActiveSuperAdmin = mergedUsers.some(
+            (u) => u.role === 'SUPER_ADMIN' && u.status === 'Active',
+          );
+          mergedUsers.push(
+            current.status === 'Active' && hasOtherActiveSuperAdmin
+              ? {
+                  ...current,
+                  status: 'Inactive',
+                  permissionVersion: (current.permissionVersion ?? 1) + 1,
+                }
+              : current,
+          );
+        }
+      }
+
+      this.data = { ...restored, users: mergedUsers };
       const activeIds = new Set(this.data.users.filter((u) => u.status === 'Active').map((u) => u.id));
       this.sessions = this.sessions.filter((s) => activeIds.has(s.userId));
       this.data.backups = existingBackups.map((b) =>

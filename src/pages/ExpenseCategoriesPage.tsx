@@ -5,7 +5,8 @@ import { useAuth } from '../context/AuthContext.tsx';
 import type { ExpenseCategoryRecord, ExpenseCategoryStatus } from '../shared/types.ts';
 
 export function ExpenseCategoriesPage() {
-  const { isSuperAdmin } = useAuth();
+  const { can } = useAuth();
+  const canManageCategories = can('expenses.categories.manage');
   const [categories, setCategories] = useState<ExpenseCategoryRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -121,7 +122,7 @@ export function ExpenseCategoriesPage() {
             Categories managed here populate Expense &amp; Voucher forms immediately. Referenced or system default categories cannot be deleted.
           </p>
         </div>
-        {isSuperAdmin && (
+        {canManageCategories && (
           <button
             type="button"
             onClick={openNewModal}
@@ -143,7 +144,7 @@ export function ExpenseCategoriesPage() {
                 <th className="py-3 px-4 font-semibold">Description</th>
                 <th className="py-3 px-4 font-semibold">Type</th>
                 <th className="py-3 px-4 font-semibold">Status</th>
-                {isSuperAdmin && <th className="py-3 px-4 font-semibold text-right">Actions</th>}
+                {canManageCategories && <th className="py-3 px-4 font-semibold text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -170,7 +171,7 @@ export function ExpenseCategoriesPage() {
                       {cat.status}
                     </span>
                   </td>
-                  {isSuperAdmin && (
+                  {canManageCategories && (
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-2">
                         <button
@@ -201,7 +202,7 @@ export function ExpenseCategoriesPage() {
         </div>
       </section>
 
-      {showModal && isSuperAdmin && (
+      {showModal && canManageCategories && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">

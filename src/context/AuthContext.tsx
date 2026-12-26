@@ -1,9 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { apiFetch, setCsrfToken } from '../lib/api.ts';
+import { useCallback, useContext, useEffect, useRef, useState, createContext, type ReactNode } from 'react';
+import { apiFetch, registerPermissionSyncHandlers, setCsrfToken } from '../lib/api.ts';
 import {
   hasAllPermissions,
   hasAnyPermission,
   hasPermission,
+  isPrimarySuperAdmin as checkIsPrimarySuperAdmin,
+  isSecondarySuperAdmin as checkIsSecondarySuperAdmin,
   isSuperAdmin as checkIsSuperAdmin,
   toCanonicalRole,
 } from '../shared/rbac.ts';
@@ -35,6 +37,8 @@ interface AuthContextValue {
   user: UserRecord | null;
   role: CanonicalUserRole | null;
   isSuperAdmin: boolean;
+  isPrimarySuperAdmin: boolean;
+  isSecondarySuperAdmin: boolean;
   storageStatus: StorageStatusInfo | null;
   bootstrap: BootstrapStatus | null;
   loading: boolean;
@@ -51,6 +55,7 @@ interface AuthContextValue {
     confirmPassword?: string,
   ) => Promise<void>;
   syncUser: (nextUser: UserRecord) => void;
+  refreshSession: () => Promise<void>;
   logout: () => Promise<void>;
   refreshBootstrap: () => Promise<void>;
   can: (permission: PermissionKey) => boolean;
@@ -105,6 +110,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const userRef = useRef<UserRecord | null>(null);
+  const refreshInFlightRef = useRef(false);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  const refreshSession = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    try {
+      const sessionRes = await apiFetch<{
+        authenticated: boolean;
+        user: UserRecord | null;
+        storageStatus: StorageStatusInfo;
+        csrfToken: string | null;
+      }>('/api/auth/session');
+      setCsrfToken(sessionRes.csrfToken ?? null);
+      setUser(sessionRes.authenticated ? sessionRes.user : null);
+      setStorageStatus(sessionRes.storageStatus);
+    } catch {
+      // Leave current state untouched on transient network glitches
+    } finally {
+      refreshInFlightRef.current = false;
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     (async () => {
@@ -132,6 +164,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       active = false;
     };
   }, [refreshBootstrap]);
+
+  useEffect(() => {
+    registerPermissionSyncHandlers({
+      onPermissionVersion: (incomingVersion) => {
+        const current = userRef.current;
+        if (!current) return;
+        const currentVersion = current.permissionVersion ?? 1;
+        if (incomingVersion !== currentVersion) {
+          void refreshSession();
+        }
+      },
+      onForbidden: () => {
+        if (userRef.current) {
+          void refreshSession();
+        }
+      },
+    });
+    const handleFocus = () => {
+      if (userRef.current) {
+        void refreshSession();
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      registerPermissionSyncHandlers({});
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [refreshSession]);
 
   const login = useCallback(
     async (email: string, password: string) => {
@@ -222,6 +282,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const role = user ? toCanonicalRole(user.role) : null;
   const isSuperAdmin = checkIsSuperAdmin(user);
+  const isPrimarySuperAdmin = checkIsPrimarySuperAdmin(user);
+  const isSecondarySuperAdmin = checkIsSecondarySuperAdmin(user);
 
   return (
     <AuthContext.Provider
@@ -229,6 +291,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         role,
         isSuperAdmin,
+        isPrimarySuperAdmin,
+        isSecondarySuperAdmin,
         storageStatus,
         bootstrap,
         loading,
@@ -236,6 +300,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setupSuperAdmin,
         changePassword,
         syncUser,
+        refreshSession,
         logout,
         refreshBootstrap,
         can,

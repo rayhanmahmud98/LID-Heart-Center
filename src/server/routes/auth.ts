@@ -28,7 +28,7 @@ import {
   isDatabaseUnavailableError,
 } from '../store/index.ts';
 import { normalizeEmail, validateNewPasswordPolicy } from '../../shared/profileRules.ts';
-import { getDefaultPermissionsForRole, isSuperAdmin } from '../../shared/rbac.ts';
+import { getDefaultPermissionsForRole } from '../../shared/rbac.ts';
 import { loginSchema } from '../../shared/validation.ts';
 import type { StoredUserRecord } from '../seed/demoData.ts';
 
@@ -142,7 +142,7 @@ router.post('/setup', async (req, res) => {
 
       const claimed = await tx.isMainAdminClaimed();
       const users = await tx.listUsers();
-      const existingOwner = users.find((u) => isSuperAdmin(u) || u.role === 'SUPER_ADMIN');
+      const existingOwner = users.find((u) => u.isMainAdmin);
 
       if (
         claimed ||
@@ -440,6 +440,7 @@ router.get('/session', async (req, res) => {
     if (cookies[CSRF_COOKIE_NAME] !== csrfToken) {
       setCsrfCookie(req, res, resolved.tokenHash);
     }
+    res.setHeader('X-Permission-Version', String(resolved.user.permissionVersion ?? 1));
     res.json({ authenticated: true, user: resolved.user, storageStatus, csrfToken });
   } catch (err) {
     if (isDatabaseUnavailableError(err)) {

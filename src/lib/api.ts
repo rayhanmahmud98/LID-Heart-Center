@@ -34,6 +34,17 @@ export class ApiError extends Error {
   }
 }
 
+let permissionVersionListener: ((version: number) => void) | null = null;
+let forbiddenListener: (() => void) | null = null;
+
+export function registerPermissionSyncHandlers(handlers: {
+  onPermissionVersion?: (version: number) => void;
+  onForbidden?: () => void;
+}): void {
+  permissionVersionListener = handlers.onPermissionVersion ?? null;
+  forbiddenListener = handlers.onForbidden ?? null;
+}
+
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   const method = (init.method ?? 'GET').toUpperCase();
@@ -50,6 +61,14 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   }
 
   const res = await fetch(path, { ...init, headers, credentials: 'include' });
+  const versionHeader = res.headers.get('X-Permission-Version');
+  if (versionHeader && permissionVersionListener && !path.startsWith('/api/auth/')) {
+    const parsedVersion = Number(versionHeader);
+    if (Number.isFinite(parsedVersion) && parsedVersion > 0) {
+      permissionVersionListener(parsedVersion);
+    }
+  }
+
   const text = await res.text();
   let parsed: unknown = null;
   try {
@@ -61,6 +80,9 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith('/api/auth/')) {
       memoryCsrfToken = null;
+    }
+    if (res.status === 403 && forbiddenListener && !path.startsWith('/api/auth/')) {
+      forbiddenListener();
     }
     const errMsg =
       parsed && typeof parsed === 'object' && 'error' in parsed

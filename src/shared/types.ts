@@ -199,6 +199,7 @@ export interface UserRecord {
   profilePhotoUpdatedAt?: string | null;
   mustChangePassword?: boolean;
   emailVerifiedAt?: string | null;
+  permissionVersion?: number;
   createdAt: string;
   lastLogin: string | null;
 }

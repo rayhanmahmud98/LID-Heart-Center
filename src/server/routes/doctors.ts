@@ -5,7 +5,6 @@ import {
   getClientIp,
   requireAuth,
   requirePermission,
-  requireSuperAdmin,
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import { getRepository } from '../store/index.ts';
@@ -53,7 +52,6 @@ router.get('/:id', requireAuth, requirePermission('doctors.view', 'Doctors'), as
 router.post(
   '/',
   requireAuth,
-  requireSuperAdmin('Doctors'),
   requirePermission('doctors.manage', 'Doctors'),
   async (req: AuthenticatedRequest, res) => {
     const parsed = doctorManageSchema.safeParse(req.body);
@@ -132,7 +130,6 @@ router.post(
 router.patch(
   '/:id',
   requireAuth,
-  requireSuperAdmin('Doctors'),
   requirePermission('doctors.manage', 'Doctors'),
   async (req: AuthenticatedRequest, res) => {
     const parsed = doctorManageSchema.partial().safeParse(req.body);
@@ -248,7 +245,6 @@ router.patch(
 router.delete(
   '/:id',
   requireAuth,
-  requireSuperAdmin('Doctors'),
   requirePermission('doctors.manage', 'Doctors'),
   async (req: AuthenticatedRequest, res) => {
     const repo = getRepository();

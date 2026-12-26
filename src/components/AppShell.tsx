@@ -34,7 +34,7 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { isNavHrefActive } from '../lib/clinicUi.ts';
 import { ClinicLogo } from './ClinicLogo.tsx';
 import { UserAvatar } from './UserAvatar.tsx';
-import { ROLE_LABELS, toCanonicalRole } from '../shared/rbac.ts';
+import { getAccountTierLabel } from '../shared/rbac.ts';
 import type { PermissionKey } from '../shared/types.ts';
 
 interface NavItem {
@@ -80,14 +80,12 @@ const NAV_GROUPS: Array<{ heading: string; items: NavItem[] }> = [
         to: '/doctors/fees',
         label: 'Consultation Fees',
         permission: 'doctors.fees.manage',
-        superAdminOnly: true,
         icon: Wallet,
       },
       {
         to: '/eecp/machines',
         label: 'EECP Machines',
         permission: 'eecp.manage_machines',
-        superAdminOnly: true,
         icon: Cpu,
       },
       { to: '/cabins', label: 'Cabins & Suites', permission: 'cabins.view', icon: DoorOpen },
@@ -95,7 +93,6 @@ const NAV_GROUPS: Array<{ heading: string; items: NavItem[] }> = [
         to: '/expense-categories',
         label: 'Expense Categories',
         permission: 'expenses.categories.manage',
-        superAdminOnly: true,
         icon: FolderCog,
       },
     ],
@@ -287,7 +284,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="min-w-0 flex-1">
             <div className="text-xs font-semibold truncate">{user?.name}</div>
             <div className="text-[11px] text-slate-500 truncate">
-              {user ? ROLE_LABELS[toCanonicalRole(user.role)] : ''}
+              {user ? getAccountTierLabel(user) : ''}
             </div>
           </div>
           <span className="text-[11px] font-semibold text-[#DC2626] shrink-0">My Profile</span>
@@ -377,7 +374,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <div className="hidden md:block text-left leading-tight max-w-[180px]">
                   <div className="text-xs font-semibold text-slate-900 truncate">{user?.name}</div>
                   <div className="text-[11px] text-slate-500 truncate">
-                    {user ? ROLE_LABELS[toCanonicalRole(user.role)] : ''}
+                    {user ? getAccountTierLabel(user) : ''}
                   </div>
                 </div>
                 <ChevronDown
@@ -396,7 +393,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <div className="text-xs font-bold text-slate-900 truncate">{user?.name}</div>
                     <div className="text-[11px] text-slate-500 truncate">{user?.email}</div>
                     <div className="mt-1 inline-block text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                      {user ? ROLE_LABELS[toCanonicalRole(user.role)] : ''}
+                      {user ? getAccountTierLabel(user) : ''}
                     </div>
                   </div>
                   <Link

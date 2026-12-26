@@ -9,7 +9,8 @@ const CABIN_TYPES: CabinType[] = ['EECP', 'Consultation', 'Detox', 'General'];
 const CABIN_STATUSES: CabinStatus[] = ['Available', 'Occupied', 'Maintenance', 'Inactive'];
 
 export function CabinsPage() {
-  const { isSuperAdmin, can } = useAuth();
+  const { can } = useAuth();
+  const canManageCabins = can('cabins.manage');
   const [cabins, setCabins] = useState<Cabin[]>([]);
   const [todaysAppointments, setTodaysAppointments] = useState<Appointment[]>([]);
   const [loading, setLoading] = useState(true);
@@ -180,14 +181,14 @@ export function CabinsPage() {
               </option>
             ))}
           </select>
-          {!isSuperAdmin && (
+          {!canManageCabins && (
             <span className="text-slate-500 ml-2">
-              Read-only view · Only Super Admin can add, edit, or deactivate cabin numbers
+              Read-only view · Requires cabins.manage permission to add, edit, or deactivate cabin numbers
             </span>
           )}
         </div>
 
-        {isSuperAdmin && (
+        {canManageCabins && (
           <button
             type="button"
             onClick={openNewModal}
@@ -235,7 +236,7 @@ export function CabinsPage() {
                 {c.notes && <div className="mt-1 text-[11px] text-slate-500">{c.notes}</div>}
               </div>
 
-              {isSuperAdmin && (
+              {canManageCabins && (
                 <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 text-xs">
                   <button
                     type="button"
@@ -265,8 +266,8 @@ export function CabinsPage() {
         )}
       </section>
 
-      {/* Add / Edit Cabin Modal (SUPER_ADMIN only) */}
-      {showModal && isSuperAdmin && (
+      {/* Add / Edit Cabin Modal */}
+      {showModal && canManageCabins && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">

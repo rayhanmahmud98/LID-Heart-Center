@@ -8,13 +8,14 @@ import {
   requireAnyPermission,
   requireAuth,
   requirePermission,
+  requirePrimarySuperAdmin,
   sanitizeUser,
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import { getRepository } from '../store/index.ts';
 import { nextSequenceFromCodes } from '../../shared/date.ts';
 import { bdtToPaisa } from '../../shared/money.ts';
-import { validateNewPasswordPolicy } from '../../shared/profileRules.ts';
+import { normalizeEmail, validateNewPasswordPolicy } from '../../shared/profileRules.ts';
 import {
   ALL_PERMISSIONS,
   assertPermissionAssignmentAllowed,
@@ -22,14 +23,21 @@ import {
   canResetUserPassword,
   getDefaultPermissionsForRole,
   hasPermission,
+  isPrimarySuperAdmin,
+  isSecondarySuperAdmin,
   isSuperAdmin,
   normalizePermissions,
   PERMISSION_GROUPS,
   ROLE_DEFAULT_PERMISSIONS,
+  SUPER_ADMIN_ONLY_PERMISSIONS,
   toCanonicalRole,
 } from '../../shared/rbac.ts';
 import type { AuditLog, PermissionKey } from '../../shared/types.ts';
-import { staffCreateSchema, userCreateSchema } from '../../shared/validation.ts';
+import {
+  secondarySuperAdminCreateSchema,
+  staffCreateSchema,
+  userCreateSchema,
+} from '../../shared/validation.ts';
 
 class GuardBlockedError extends Error {
   auditEvent: AuditLog;
@@ -231,7 +239,7 @@ router.post('/users', requireAuth, requirePermission('users.create', 'Administra
   try {
     const created = await repo.withTransaction(async (tx) => {
       if (parsed.data.role === 'ADMIN' && !isSuperAdmin(actor)) {
-        const msg = 'Forbidden: Only the Super Admin can create Admin accounts.';
+        const msg = 'Forbidden: Only a Super Admin can create Admin accounts.';
         throw new GuardBlockedError(
           msg,
           buildAuditLog({
@@ -249,6 +257,12 @@ router.post('/users', requireAuth, requirePermission('users.create', 'Administra
       }
 
       if (parsed.data.permissions) {
+        const unknown = parsed.data.permissions.filter(
+          (p) => !(ALL_PERMISSIONS as string[]).includes(p),
+        );
+        if (unknown.length > 0) {
+          throw new Error(`Invalid permission key(s): ${unknown.join(', ')}`);
+        }
         try {
           assertPermissionAssignmentAllowed(actor, parsed.data.permissions);
         } catch (permErr) {
@@ -280,7 +294,7 @@ router.post('/users', requireAuth, requirePermission('users.create', 'Administra
         id: `usr-${crypto.randomUUID().slice(0, 8)}`,
         userCode: `USR-${String(seq).padStart(3, '0')}`,
         name: parsed.data.name,
-        email: parsed.data.email.toLowerCase(),
+        email: normalizeEmail(parsed.data.email),
         phone: parsed.data.phone,
         role: parsed.data.role,
         legacyRole: null,
@@ -288,6 +302,7 @@ router.post('/users', requireAuth, requirePermission('users.create', 'Administra
         isMainAdmin: false,
         status: 'Active' as const,
         passwordHash: hashPassword(parsed.data.password),
+        permissionVersion: 1,
         createdAt: new Date().toISOString(),
         lastLogin: null,
       };
@@ -401,11 +416,16 @@ router.patch(
           );
         }
 
-        const rawRequestedPermissions = parsed.data.permissions
-          ? parsed.data.permissions.filter((p): p is PermissionKey =>
-              (ALL_PERMISSIONS as string[]).includes(p),
-            )
-          : undefined;
+        let rawRequestedPermissions: PermissionKey[] | undefined;
+        if (parsed.data.permissions !== undefined) {
+          const unknown = parsed.data.permissions.filter(
+            (p) => !(ALL_PERMISSIONS as string[]).includes(p),
+          );
+          if (unknown.length > 0) {
+            throw new Error(`Invalid permission key(s): ${unknown.join(', ')}`);
+          }
+          rawRequestedPermissions = parsed.data.permissions as PermissionKey[];
+        }
 
         try {
           assertUserModificationAllowed({
@@ -418,11 +438,12 @@ router.patch(
           });
         } catch (guardErr) {
           const reason = guardErr instanceof Error ? guardErr.message : 'Protected account';
+          const isProtectedOwnerEvent = isPrimarySuperAdmin(target) || isSecondarySuperAdmin(target);
           throw new GuardBlockedError(
             reason,
             buildAuditLog({
               user: actor,
-              action: 'MAIN_ADMIN_PROTECTION_BLOCKED',
+              action: isProtectedOwnerEvent ? 'MAIN_ADMIN_PROTECTION_BLOCKED' : 'ACCESS_DENIED',
               module: 'Administration',
               recordType: 'User',
               recordId: target.id,
@@ -435,41 +456,109 @@ router.patch(
         }
 
         const nextRole = parsed.data.role ?? toCanonicalRole(target.role);
+        const nextStatus = parsed.data.status ?? target.status;
+        const prevPermissions = normalizePermissions(target.permissions, target.role);
+        const prevOwnerCatalogPerms = prevPermissions.filter((p) =>
+          SUPER_ADMIN_ONLY_PERMISSIONS.has(p),
+        );
+
+        let nextPermissions: PermissionKey[];
+        if (rawRequestedPermissions !== undefined) {
+          nextPermissions = normalizePermissions(rawRequestedPermissions, nextRole);
+        } else if (parsed.data.role && parsed.data.role !== toCanonicalRole(target.role)) {
+          const roleDefaults = getDefaultPermissionsForRole(nextRole);
+          // Do not silently strip Primary-granted owner-catalog permissions when role changes without explicit permissions.
+          const merged =
+            prevOwnerCatalogPerms.length > 0
+              ? Array.from(new Set([...roleDefaults, ...prevOwnerCatalogPerms]))
+              : roleDefaults;
+          nextPermissions = normalizePermissions(merged, nextRole);
+        } else {
+          nextPermissions = normalizePermissions(target.permissions, nextRole);
+        }
+
+        // Enforce owner-catalog delegation authority on computed nextPermissions (covers role-change path too).
+        try {
+          assertPermissionAssignmentAllowed(actor, nextPermissions, prevPermissions);
+        } catch (permErr) {
+          const reason = permErr instanceof Error ? permErr.message : 'Forbidden permission assignment';
+          throw new GuardBlockedError(
+            reason,
+            buildAuditLog({
+              user: actor,
+              action: 'ACCESS_DENIED',
+              module: 'Administration',
+              recordType: 'User',
+              recordId: target.id,
+              description: `Blocked unauthorized owner-catalog permission change on ${target.name} (${target.role}).`,
+              success: false,
+              reason,
+              ipAddress: getClientIp(req),
+            }),
+          );
+        }
+
+        const prevPermSet = new Set(prevPermissions);
+        const nextPermSet = new Set(nextPermissions);
+        const addedPermissions = nextPermissions.filter((p) => !prevPermSet.has(p));
+        const removedPermissions = prevPermissions.filter((p) => !nextPermSet.has(p));
+        const accessChanged =
+          nextRole !== toCanonicalRole(target.role) ||
+          nextStatus !== target.status ||
+          addedPermissions.length > 0 ||
+          removedPermissions.length > 0;
+
+        const nextPermissionVersion = accessChanged
+          ? (target.permissionVersion ?? 1) + 1
+          : (target.permissionVersion ?? 1);
+
         const next = {
           ...target,
           name: parsed.data.name ?? target.name,
           phone: parsed.data.phone ?? target.phone,
           role: nextRole,
-          status: parsed.data.status ?? target.status,
-          permissions:
-            rawRequestedPermissions !== undefined
-              ? normalizePermissions(rawRequestedPermissions, nextRole)
-              : parsed.data.role && parsed.data.role !== target.role
-                ? getDefaultPermissionsForRole(nextRole)
-                : normalizePermissions(target.permissions, nextRole),
+          status: nextStatus,
+          permissions: nextPermissions,
+          permissionVersion: nextPermissionVersion,
         };
 
         await tx.updateUser(next);
+
+        if (next.status !== 'Active') {
+          await tx.revokeUserSessions(next.id);
+        }
+
         await tx.insertAuditLog(
           buildAuditLog({
             user: actor,
-            action: 'USER_UPDATE',
+            action:
+              addedPermissions.length > 0 || removedPermissions.length > 0
+                ? 'USER_PERMISSIONS_UPDATE'
+                : 'USER_UPDATE',
             module: 'Administration',
             recordType: 'User',
             recordId: target.id,
-            description: `Updated user ${next.name} (${next.role}, status: ${next.status}).`,
-            previousValues: { role: target.role, status: target.status, permissionsCount: target.permissions.length },
-            newValues: { role: next.role, status: next.status, permissionsCount: next.permissions.length },
+            description: `Updated user ${next.name} (${next.role}, status: ${next.status}, +${addedPermissions.length}/-${removedPermissions.length} permissions, v${nextPermissionVersion}).`,
+            previousValues: {
+              role: target.role,
+              status: target.status,
+              permissions: prevPermissions,
+              permissionVersion: target.permissionVersion ?? 1,
+            },
+            newValues: {
+              role: next.role,
+              status: next.status,
+              permissions: nextPermissions,
+              addedPermissions,
+              removedPermissions,
+              permissionVersion: nextPermissionVersion,
+            },
             success: true,
             ipAddress: getClientIp(req),
           }),
         );
         return sanitizeUser(next);
       });
-
-      if (updated.status !== 'Active') {
-        await repo.revokeUserSessions(updated.id);
-      }
 
       res.json({ user: updated });
     } catch (err) {
@@ -531,9 +620,9 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.e
         );
       }
 
-      if (isSuperAdmin(target)) {
+      if (isPrimarySuperAdmin(target)) {
         const msg =
-          'Forbidden: Super Admin password cannot be reset by another user. Use Super Admin recovery.';
+          'Forbidden: Primary Super Admin password cannot be reset by another user. Use authorized server-side recovery.';
         throw new GuardBlockedError(
           msg,
           buildAuditLog({
@@ -542,7 +631,7 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.e
             module: 'Administration',
             recordType: 'User',
             recordId: target.id,
-            description: `Blocked unauthorized password reset attempt on ${target.name} (${target.role}).`,
+            description: `Blocked unauthorized password reset attempt on Primary Super Admin ${target.name}.`,
             success: false,
             reason: msg,
             ipAddress: ip,
@@ -551,10 +640,10 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.e
       }
 
       if (!canResetUserPassword(actor, target)) {
-        const actorRole = toCanonicalRole(actor.role);
-        const msg =
-          actorRole === 'ADMIN'
-            ? 'Forbidden: Only the Super Admin may reset Admin account passwords.'
+        const msg = isSecondarySuperAdmin(target)
+          ? 'Forbidden: Only the Primary Super Admin may reset a Secondary Super Admin password.'
+          : toCanonicalRole(actor.role) === 'ADMIN'
+            ? 'Forbidden: Only a Super Admin may reset Admin account passwords.'
             : 'Forbidden: Your role does not have permission to reset staff passwords.';
         throw new GuardBlockedError(
           msg,
@@ -564,7 +653,7 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.e
             module: 'Administration',
             recordType: 'User',
             recordId: target.id,
-            description: `Blocked unauthorized password reset attempt by ${actor.name} (${actorRole}) on ${target.name} (${target.role}).`,
+            description: `Blocked unauthorized password reset attempt by ${actor.name} (${actor.role}) on ${target.name} (${target.role}).`,
             success: false,
             reason: msg,
             ipAddress: ip,
@@ -576,6 +665,7 @@ router.post('/users/:id/reset-password', requireAuth, requirePermission('users.e
         ...target,
         passwordHash: hashPassword(parsed.data.newPassword),
         mustChangePassword: true,
+        permissionVersion: (target.permissionVersion ?? 1) + 1,
       });
       await tx.revokeUserSessions(target.id);
       await tx.insertAuditLog(
@@ -630,11 +720,12 @@ router.delete('/users/:id', requireAuth, requirePermission('users.deactivate', '
         });
       } catch (guardErr) {
         const reason = guardErr instanceof Error ? guardErr.message : 'Protected account';
+        const isProtectedOwnerEvent = isPrimarySuperAdmin(target) || isSecondarySuperAdmin(target);
         throw new GuardBlockedError(
           reason,
           buildAuditLog({
             user: actor,
-            action: 'MAIN_ADMIN_PROTECTION_BLOCKED',
+            action: isProtectedOwnerEvent ? 'MAIN_ADMIN_PROTECTION_BLOCKED' : 'ACCESS_DENIED',
             module: 'Administration',
             recordType: 'User',
             recordId: target.id,
@@ -645,7 +736,12 @@ router.delete('/users/:id', requireAuth, requirePermission('users.deactivate', '
           }),
         );
       }
-      await tx.updateUser({ ...target, status: 'Inactive' });
+      await tx.updateUser({
+        ...target,
+        status: 'Inactive',
+        permissionVersion: (target.permissionVersion ?? 1) + 1,
+      });
+      await tx.revokeUserSessions(target.id);
       await tx.insertAuditLog(
         buildAuditLog({
           user: actor,
@@ -659,7 +755,6 @@ router.delete('/users/:id', requireAuth, requirePermission('users.deactivate', '
         }),
       );
     });
-    await repo.revokeUserSessions(String(req.params.id));
     res.json({ ok: true });
   } catch (err) {
     if (err instanceof GuardBlockedError) {
@@ -669,5 +764,233 @@ router.delete('/users/:id', requireAuth, requirePermission('users.deactivate', '
     res.status(msg.startsWith('Forbidden') ? 403 : 400).json({ error: msg });
   }
 });
+
+// =========================================================================
+// Primary Super Admin Exclusive: Secondary Super Admin Lifecycle Management
+// =========================================================================
+
+const superAdminReasonSchema = z.object({
+  reason: z.string().trim().max(400).optional(),
+});
+
+router.post(
+  '/super-admins',
+  requireAuth,
+  requirePrimarySuperAdmin('Administration'),
+  async (req: AuthenticatedRequest, res) => {
+    const parsed = secondarySuperAdminCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid Secondary Super Admin data.' });
+      return;
+    }
+    if (parsed.data.password !== parsed.data.confirmPassword) {
+      res.status(400).json({ error: 'Password and confirmation password do not match.' });
+      return;
+    }
+    const policyError = validateNewPasswordPolicy(parsed.data.password);
+    if (policyError) {
+      res.status(400).json({ error: policyError });
+      return;
+    }
+
+    const repo = getRepository();
+    const actor = req.authUser!;
+    const email = normalizeEmail(parsed.data.email);
+    const ip = getClientIp(req);
+
+    try {
+      const created = await repo.withTransaction(async (tx) => {
+        // Serialize concurrent Super Admin creation requests cleanly
+        await tx.acquireSuperAdminSetupLock();
+
+        const existingByEmail = await tx.findUserByEmail(email);
+        if (existingByEmail) {
+          throw new Error('This email address is already registered to another account.');
+        }
+
+        const allUsers = await tx.listUsers();
+        const seq = nextSequenceFromCodes(allUsers.map((u) => u.userCode));
+        const newUser = {
+          id: `usr-${crypto.randomUUID().slice(0, 8)}`,
+          userCode: `USR-${String(seq).padStart(3, '0')}`,
+          name: parsed.data.name,
+          email,
+          phone: parsed.data.phone,
+          role: 'SUPER_ADMIN' as const,
+          legacyRole: null,
+          permissions: [...ALL_PERMISSIONS],
+          isMainAdmin: false,
+          status: 'Active' as const,
+          passwordHash: hashPassword(parsed.data.password),
+          mustChangePassword: false,
+          permissionVersion: 1,
+          createdAt: new Date().toISOString(),
+          lastLogin: null,
+        };
+
+        await tx.insertUser(newUser);
+        await tx.insertAuditLog(
+          buildAuditLog({
+            user: actor,
+            action: 'SECONDARY_SUPER_ADMIN_CREATE',
+            module: 'Administration',
+            recordType: 'User',
+            recordId: newUser.id,
+            description: `Primary Super Admin ${actor.name} created Secondary Super Admin ${newUser.name} (${newUser.email}, ${newUser.userCode}).`,
+            newValues: {
+              userCode: newUser.userCode,
+              email: newUser.email,
+              role: newUser.role,
+              isMainAdmin: false,
+              status: newUser.status,
+            },
+            success: true,
+            ipAddress: ip,
+          }),
+        );
+        return sanitizeUser(newUser);
+      });
+
+      res.status(201).json({ user: created });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to create Secondary Super Admin.';
+      res.status(msg.includes('already registered') ? 409 : 400).json({ error: msg });
+    }
+  },
+);
+
+router.patch(
+  '/super-admins/:id/deactivate',
+  requireAuth,
+  requirePrimarySuperAdmin('Administration'),
+  async (req: AuthenticatedRequest, res) => {
+    const parsed = superAdminReasonSchema.safeParse(req.body ?? {});
+    const reason = parsed.success && parsed.data.reason ? parsed.data.reason : 'Deactivated by Primary Super Admin';
+    const repo = getRepository();
+    const actor = req.authUser!;
+    const ip = getClientIp(req);
+
+    try {
+      const updated = await repo.withTransaction(async (tx) => {
+        await tx.acquireSuperAdminSetupLock();
+        const target = await tx.findUserById(String(req.params.id));
+        if (!target) throw new Error('Account not found.');
+
+        if (target.id === actor.id || isPrimarySuperAdmin(target)) {
+          throw new GuardBlockedError(
+            'Forbidden: Primary Super Admin account cannot be deactivated.',
+            buildAuditLog({
+              user: actor,
+              action: 'MAIN_ADMIN_PROTECTION_BLOCKED',
+              module: 'Administration',
+              recordType: 'User',
+              recordId: target.id,
+              description: `Blocked attempt to deactivate Primary Super Admin account.`,
+              success: false,
+              reason: 'Primary Super Admin is protected',
+              ipAddress: ip,
+            }),
+          );
+        }
+
+        if (!isSecondarySuperAdmin(target)) {
+          throw new Error('Target account is not a Secondary Super Admin.');
+        }
+
+        const allUsers = await tx.listUsers();
+        const otherActiveSuperAdmins = allUsers.filter(
+          (u) => u.id !== target.id && isSuperAdmin(u) && u.status === 'Active',
+        );
+        if (otherActiveSuperAdmins.length === 0) {
+          throw new Error('Forbidden: Cannot deactivate the last active Super Admin.');
+        }
+
+        const next = {
+          ...target,
+          status: 'Inactive' as const,
+          permissionVersion: (target.permissionVersion ?? 1) + 1,
+        };
+        await tx.updateUser(next);
+        await tx.revokeUserSessions(target.id);
+        await tx.insertAuditLog(
+          buildAuditLog({
+            user: actor,
+            action: 'SECONDARY_SUPER_ADMIN_DEACTIVATE',
+            module: 'Administration',
+            recordType: 'User',
+            recordId: target.id,
+            description: `Primary Super Admin ${actor.name} deactivated Secondary Super Admin ${target.name} (${target.email}) and revoked all active sessions.`,
+            previousValues: { status: target.status },
+            newValues: { status: 'Inactive' },
+            reason,
+            success: true,
+            ipAddress: ip,
+          }),
+        );
+        return sanitizeUser(next);
+      });
+
+      res.json({ user: updated });
+    } catch (err) {
+      if (err instanceof GuardBlockedError) {
+        await repo.appendAuditLog(err.auditEvent);
+      }
+      const msg = err instanceof Error ? err.message : 'Unable to deactivate Secondary Super Admin.';
+      res.status(msg.startsWith('Forbidden') ? 403 : 400).json({ error: msg });
+    }
+  },
+);
+
+router.patch(
+  '/super-admins/:id/reactivate',
+  requireAuth,
+  requirePrimarySuperAdmin('Administration'),
+  async (req: AuthenticatedRequest, res) => {
+    const parsed = superAdminReasonSchema.safeParse(req.body ?? {});
+    const reason = parsed.success && parsed.data.reason ? parsed.data.reason : 'Reactivated by Primary Super Admin';
+    const repo = getRepository();
+    const actor = req.authUser!;
+    const ip = getClientIp(req);
+
+    try {
+      const updated = await repo.withTransaction(async (tx) => {
+        await tx.acquireSuperAdminSetupLock();
+        const target = await tx.findUserById(String(req.params.id));
+        if (!target) throw new Error('Account not found.');
+        if (!isSecondarySuperAdmin(target)) {
+          throw new Error('Target account is not a Secondary Super Admin.');
+        }
+
+        const next = {
+          ...target,
+          status: 'Active' as const,
+          permissionVersion: (target.permissionVersion ?? 1) + 1,
+        };
+        await tx.updateUser(next);
+        await tx.insertAuditLog(
+          buildAuditLog({
+            user: actor,
+            action: 'SECONDARY_SUPER_ADMIN_REACTIVATE',
+            module: 'Administration',
+            recordType: 'User',
+            recordId: target.id,
+            description: `Primary Super Admin ${actor.name} reactivated Secondary Super Admin ${target.name} (${target.email}).`,
+            previousValues: { status: target.status },
+            newValues: { status: 'Active' },
+            reason,
+            success: true,
+            ipAddress: ip,
+          }),
+        );
+        return sanitizeUser(next);
+      });
+
+      res.json({ user: updated });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reactivate Secondary Super Admin.';
+      res.status(msg.startsWith('Forbidden') ? 403 : 400).json({ error: msg });
+    }
+  },
+);
 
 export default router;

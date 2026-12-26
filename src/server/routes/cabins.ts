@@ -5,7 +5,6 @@ import {
   getClientIp,
   requireAuth,
   requirePermission,
-  requireSuperAdmin,
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import { getRepository } from '../store/index.ts';
@@ -49,7 +48,6 @@ router.get('/:id', requireAuth, requirePermission('cabins.view', 'Cabins'), asyn
 router.post(
   '/',
   requireAuth,
-  requireSuperAdmin('Cabins'),
   requirePermission('cabins.manage', 'Cabins'),
   async (req: AuthenticatedRequest, res) => {
     const parsed = cabinManageSchema.safeParse(req.body);
@@ -120,7 +118,6 @@ router.post(
 router.patch(
   '/:id',
   requireAuth,
-  requireSuperAdmin('Cabins'),
   requirePermission('cabins.manage', 'Cabins'),
   async (req: AuthenticatedRequest, res) => {
     const parsed = cabinManageSchema.partial().safeParse(req.body);
@@ -201,7 +198,6 @@ router.patch(
 router.delete(
   '/:id',
   requireAuth,
-  requireSuperAdmin('Cabins'),
   requirePermission('cabins.manage', 'Cabins'),
   async (req: AuthenticatedRequest, res) => {
     const repo = getRepository();

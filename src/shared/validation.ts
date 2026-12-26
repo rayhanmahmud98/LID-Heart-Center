@@ -230,6 +230,14 @@ export const userCreateSchema = z.object({
   permissions: z.array(z.string()).optional(),
 });
 
+export const secondarySuperAdminCreateSchema = z.object({
+  name: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(120),
+  email: z.string().trim().email('Enter a valid email address.').max(160),
+  phone: z.string().trim().regex(bdPhoneRegex, 'Enter a valid Bangladesh phone number'),
+  password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+  confirmPassword: z.string().min(1, 'Please confirm the password.').max(128),
+});
+
 export const staffCreateSchema = z.object({
   name: z.string().trim().min(2).max(120),
   phone: z.string().trim().regex(bdPhoneRegex, 'Enter a valid Bangladesh phone number'),

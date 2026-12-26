@@ -14,6 +14,7 @@ export interface MigrationExpectedSchema {
 export interface MigrationDefinition {
   filename: string;
   expectedSchema: MigrationExpectedSchema;
+  droppedIndexes?: readonly string[];
 }
 
 export interface LoadedMigration extends MigrationDefinition {
@@ -288,6 +289,17 @@ export const MIGRATION_DEFINITIONS: readonly MigrationDefinition[] = [
       triggers: [],
     },
   },
+  {
+    filename: '0006_multi_super_admin.sql',
+    expectedSchema: {
+      tables: [],
+      columns: [['users', 'permission_version']],
+      constraints: [['users', 'chk_users_permission_version_positive']],
+      indexes: [],
+      triggers: [],
+    },
+    droppedIndexes: ['uq_single_super_admin'],
+  },
 ];
 
 /**
@@ -334,6 +346,7 @@ export function loadMigrationsFromDisk(
 export function verifyMigrationSchema(
   migration: MigrationDefinition,
   snapshot: ExistingSchemaSnapshot,
+  supersededIndexes: ReadonlySet<string> = new Set(),
 ): SchemaVerificationResult {
   const presentObjects: string[] = [];
   const missingObjects: string[] = [];
@@ -360,6 +373,9 @@ export function verifyMigrationSchema(
   }
 
   for (const indexName of exp.indexes) {
+    if (supersededIndexes.has(indexName) && !snapshot.indexes.has(indexName)) {
+      continue;
+    }
     const label = `index:${indexName}`;
     if (snapshot.indexes.has(indexName)) presentObjects.push(label);
     else missingObjects.push(label);
@@ -395,7 +411,23 @@ export function evaluateExistingSchemaAdoption(
   snapshot: ExistingSchemaSnapshot,
   migrations: readonly MigrationDefinition[],
 ): { adoptFilenames: string[]; verifications: SchemaVerificationResult[] } {
-  const verifications = migrations.map((m) => verifyMigrationSchema(m, snapshot));
+  // Indexes intentionally dropped by a later migration (e.g. uq_single_super_admin in 0006)
+  // are only treated as superseded when ALL expected objects of that later migration are present.
+  // Pre-0006 databases still strictly require uq_single_super_admin.
+  const supersededIndexes = new Set<string>();
+  for (const m of migrations) {
+    if (!m.droppedIndexes || m.droppedIndexes.length === 0) continue;
+    const check = verifyMigrationSchema(m, snapshot);
+    if (check.totalExpected > 0 && check.missingObjects.length === 0) {
+      for (const idx of m.droppedIndexes) {
+        supersededIndexes.add(idx);
+      }
+    }
+  }
+
+  const verifications = migrations.map((m) =>
+    verifyMigrationSchema(m, snapshot, supersededIndexes),
+  );
   const anyKnownObjectPresent = verifications.some((v) => v.presentObjects.length > 0);
 
   if (!anyKnownObjectPresent) {
@@ -405,8 +437,13 @@ export function evaluateExistingSchemaAdoption(
   const adoptFilenames: string[] = [];
   let reachedPendingBoundary = false;
 
-  for (const v of verifications) {
-    const isComplete = v.missingObjects.length === 0 && v.totalExpected > 0;
+  for (let i = 0; i < verifications.length; i++) {
+    const v = verifications[i];
+    const hasCompleteLaterMigration = verifications
+      .slice(i + 1)
+      .some((later) => later.totalExpected > 0 && later.missingObjects.length === 0);
+    const isComplete =
+      v.missingObjects.length === 0 && (v.totalExpected > 0 || hasCompleteLaterMigration);
     const isUntouched = v.presentObjects.length === 0;
 
     if (!reachedPendingBoundary) {

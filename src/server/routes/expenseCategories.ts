@@ -6,7 +6,6 @@ import {
   requireAnyPermission,
   requireAuth,
   requirePermission,
-  requireSuperAdmin,
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import { getRepository } from '../store/index.ts';
@@ -42,7 +41,6 @@ router.get(
 router.post(
   '/',
   requireAuth,
-  requireSuperAdmin('Expenses'),
   requirePermission('expenses.categories.manage', 'Expenses'),
   async (req: AuthenticatedRequest, res) => {
     const parsed = expenseCategoryManageSchema.safeParse(req.body);
@@ -114,7 +112,6 @@ router.post(
 router.patch(
   '/:id',
   requireAuth,
-  requireSuperAdmin('Expenses'),
   requirePermission('expenses.categories.manage', 'Expenses'),
   async (req: AuthenticatedRequest, res) => {
     const parsed = expenseCategoryManageSchema.partial().safeParse(req.body);
@@ -185,7 +182,6 @@ router.patch(
 router.delete(
   '/:id',
   requireAuth,
-  requireSuperAdmin('Expenses'),
   requirePermission('expenses.categories.manage', 'Expenses'),
   async (req: AuthenticatedRequest, res) => {
     const repo = getRepository();

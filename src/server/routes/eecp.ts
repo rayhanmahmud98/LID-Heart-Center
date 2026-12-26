@@ -6,7 +6,6 @@ import {
   getClientIp,
   requireAuth,
   requirePermission,
-  requireSuperAdmin,
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import { getRepository } from '../store/index.ts';
@@ -624,7 +623,6 @@ router.get('/machines', requireAuth, requirePermission('eecp.view', 'EECP'), asy
 router.post(
   '/machines',
   requireAuth,
-  requireSuperAdmin('EECP'),
   requirePermission('eecp.manage_machines', 'EECP'),
   async (req: AuthenticatedRequest, res) => {
     const parsed = machineManageSchema.safeParse(req.body);
@@ -712,7 +710,6 @@ router.post(
 router.patch(
   '/machines/:id',
   requireAuth,
-  requireSuperAdmin('EECP'),
   requirePermission('eecp.manage_machines', 'EECP'),
   async (req: AuthenticatedRequest, res) => {
     const parsed = machineManageSchema.partial().safeParse(req.body);
@@ -799,7 +796,6 @@ router.patch(
 router.delete(
   '/machines/:id',
   requireAuth,
-  requireSuperAdmin('EECP'),
   requirePermission('eecp.manage_machines', 'EECP'),
   async (req: AuthenticatedRequest, res) => {
     const repo = getRepository();

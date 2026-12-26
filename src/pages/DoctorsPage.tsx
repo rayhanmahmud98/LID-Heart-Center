@@ -11,7 +11,9 @@ interface DoctorsPayload {
 }
 
 export function DoctorsPage({ defaultTab = 'directory' }: { defaultTab?: 'directory' | 'fees' }) {
-  const { isSuperAdmin, can } = useAuth();
+  const { can } = useAuth();
+  const canManageDoctors = can('doctors.manage');
+  const canManageFees = can('doctors.fees.manage');
   const [tab, setTab] = useState<'directory' | 'fees'>(defaultTab);
   const [data, setData] = useState<DoctorsPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -219,7 +221,7 @@ export function DoctorsPage({ defaultTab = 'directory' }: { defaultTab?: 'direct
               <Stethoscope className="w-3.5 h-3.5" />
               <span>Doctors Directory ({doctors.length})</span>
             </button>
-            {isSuperAdmin && (
+            {canManageFees && (
               <button
                 type="button"
                 onClick={() => setTab('fees')}
@@ -232,14 +234,14 @@ export function DoctorsPage({ defaultTab = 'directory' }: { defaultTab?: 'direct
               </button>
             )}
           </div>
-          {!isSuperAdmin && (
+          {!canManageDoctors && !canManageFees && (
             <span className="text-xs text-slate-500">
-              Read-only view · Only Super Admin can add doctors or modify consultation/renewal fees
+              Read-only view · Requires doctors.manage permission to add doctors or doctors.fees.manage to update fees
             </span>
           )}
         </div>
 
-        {isSuperAdmin && (
+        {canManageDoctors && (
           <button
             type="button"
             onClick={openNewModal}
@@ -316,7 +318,7 @@ export function DoctorsPage({ defaultTab = 'directory' }: { defaultTab?: 'direct
                           <Eye className="w-3.5 h-3.5" />
                           <span>Details</span>
                         </button>
-                        {isSuperAdmin && (
+                        {canManageDoctors && (
                           <>
                             <button
                               type="button"
@@ -353,7 +355,7 @@ export function DoctorsPage({ defaultTab = 'directory' }: { defaultTab?: 'direct
         </div>
       </section>
 
-      {tab === 'fees' && isSuperAdmin && (
+      {tab === 'fees' && canManageFees && (
         <section className="bg-white border border-slate-200 rounded-xl p-5 text-xs space-y-2">
           <h3 className="font-display text-sm font-bold text-slate-900">
             Consultation Policy Enforcement Summary
@@ -450,8 +452,8 @@ export function DoctorsPage({ defaultTab = 'directory' }: { defaultTab?: 'direct
         </div>
       )}
 
-      {/* Add / Edit Doctor Modal (SUPER_ADMIN only) */}
-      {showModal && isSuperAdmin && (
+      {/* Add / Edit Doctor Modal */}
+      {showModal && canManageDoctors && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-lg w-full border border-slate-200 shadow-xl overflow-hidden max-h-[92vh] overflow-y-auto">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">

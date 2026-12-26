@@ -169,7 +169,25 @@ test('RBAC prevents non-Super-Admin from modifying, deactivating, or demoting Su
       allUsers: [superAdmin, adminUser],
       nextRole: 'ADMIN',
     });
-  }, /last active Super Admin/);
+  }, /cannot change your own role/i);
+
+  // Even a peer Secondary Super Admin cannot demote/deactivate the Primary Super Admin
+  const secondarySuperAdmin: UserRecord = {
+    ...adminUser,
+    id: 'u-sec-sa',
+    userCode: 'USR-003',
+    role: 'SUPER_ADMIN',
+    isMainAdmin: false,
+    permissions: ROLE_DEFAULT_PERMISSIONS.SUPER_ADMIN,
+  };
+  assert.throws(() => {
+    assertUserModificationAllowed({
+      actor: secondarySuperAdmin,
+      target: superAdmin,
+      allUsers: [superAdmin, secondarySuperAdmin, adminUser],
+      nextRole: 'ADMIN',
+    });
+  }, /Primary Super Admin/);
 });
 
 test('Appointment conflict checker prevents machine, patient, staff overlap and out-of-hours booking', () => {
@@ -360,10 +378,12 @@ test('Phase 2 RBAC enforces 4 canonical roles, legacy permission preservation, a
   assert.ok(!receptionistPerms.includes('payments.verify'));
   assert.ok(!receptionistPerms.includes('expenses.approve'));
 
-  // Owner-only permissions stripped from non-SUPER_ADMIN users even if explicitly passed
+  // Explicitly delegated owner-catalog permissions are now PRESERVED by normalizePermissions
+  // (assignment authorization is enforced by assertPermissionAssignmentAllowed on write,
+  //  so explicit grants from the Primary Super Admin actually persist and take effect).
   const normalizedAdmin = normalizePermissions(['patients.view', ...SUPER_ADMIN_ONLY_PERMISSIONS], 'ADMIN');
   for (const ownerPerm of SUPER_ADMIN_ONLY_PERMISSIONS) {
-    assert.ok(!normalizedAdmin.includes(ownerPerm), `Expected ${ownerPerm} stripped from ADMIN`);
+    assert.ok(normalizedAdmin.includes(ownerPerm), `Expected explicit ${ownerPerm} preserved for ADMIN`);
   }
 
   const superAdmin: UserRecord = {
@@ -409,7 +429,7 @@ test('Phase 2 RBAC enforces 4 canonical roles, legacy permission preservation, a
   assert.equal(hasPermission(superAdmin, 'doctors.manage'), true);
   assert.equal(hasPermission(admin, 'doctors.manage'), false);
 
-  // ADMIN cannot create/modify another ADMIN or assign owner-only permissions
+  // ADMIN cannot modify their own permissions (self-modification blocked)
   assert.throws(() => {
     assertUserModificationAllowed({
       actor: admin,
@@ -417,7 +437,18 @@ test('Phase 2 RBAC enforces 4 canonical roles, legacy permission preservation, a
       allUsers: [superAdmin, admin, employee],
       nextPermissions: ['users.view'],
     });
-  }, /Only the Super Admin may manage Admin/);
+  }, /cannot modify your own permissions/i);
+
+  // ADMIN cannot modify another ADMIN
+  const otherAdmin: UserRecord = { ...admin, id: 'u-adm-2', email: 'admin2@lidheartcenter.com' };
+  assert.throws(() => {
+    assertUserModificationAllowed({
+      actor: admin,
+      target: otherAdmin,
+      allUsers: [superAdmin, admin, otherAdmin, employee],
+      nextPermissions: ['users.view'],
+    });
+  }, /Only a Super Admin may manage Admin/);
 
   assert.throws(() => {
     assertUserModificationAllowed({
@@ -426,7 +457,7 @@ test('Phase 2 RBAC enforces 4 canonical roles, legacy permission preservation, a
       allUsers: [superAdmin, admin, employee],
       nextPermissions: ['patients.view', 'eecp.manage_machines'],
     });
-  }, /ownership master-catalog permission/);
+  }, /owner master-catalog permission/);
 
   // Only SUPER_ADMIN can edit ADMIN
   assert.doesNotThrow(() => {
